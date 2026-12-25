@@ -99,7 +99,6 @@ public class MainActivity extends AppCompatActivity {
 
     // ===== 状态 =====
     private static final String TAG_UI = "RunBeat-UI";
-    private static final String TAG_CADENCE = "RunBeat-Cadence";
     /** BPM 产品区间（120–220，支持 0.1 精度）。 */
     private static final double MIN_BPM = 120.0;
     private static final double MAX_BPM = 220.0;
@@ -469,7 +468,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnStats.setOnClickListener(v -> {
             Logx.i(TAG_UI, "stats");
-            CadenceStatsDialog.show(this, ACCENT_COLORS[accentColorIndex]);
+            CadenceStatsDialog.show(this, ACCENT_COLORS[accentColorIndex], bpm);
         });
 
         btnRestart.setOnClickListener(v -> restartMetronome());
@@ -834,6 +833,7 @@ public class MainActivity extends AppCompatActivity {
             maybeRequestPhonePermission();
         } else {
             Logx.i(TAG_UI, "pause");
+            MetronomeService.stopCadenceSamplingNow();
             isPaused = true;
             AudioEngine.nativePause();
             timerHandler.removeCallbacks(timerRunnable);
@@ -854,6 +854,8 @@ public class MainActivity extends AppCompatActivity {
     /** 完全停止：结束计时/前台服务/原生流并清除可恢复运行态。 */
     private void stopPlayback() {
         Logx.i(TAG_UI, "stop");
+        MetronomeService.finishCadenceSessionNow();
+        lastCadenceSpm = 0.0;
         AudioEngine.nativeStop();
         // 释放流，避免以 OPEN 状态长期占用 EXCLUSIVE 通路
         AudioEngine.destroy();
@@ -861,7 +863,6 @@ public class MainActivity extends AppCompatActivity {
         isRunning = false;
         isPaused = false;
         elapsedSeconds = 0;
-        resetCadenceStats();
         timerHandler.removeCallbacks(timerRunnable);
         cancelAutoLock();
         cancelUnlockProgress();
@@ -886,6 +887,8 @@ public class MainActivity extends AppCompatActivity {
     // ===== RESTART =====
 
     private void restartMetronome() {
+        MetronomeService.finishCadenceSessionNow();
+        lastCadenceSpm = 0.0;
         AudioEngine.nativeStop();
         if (!restoreAudioEngine(bpm, false)) {
             isRunning = false;
@@ -900,7 +903,6 @@ public class MainActivity extends AppCompatActivity {
         elapsedSeconds = 0;
         isRunning = true;
         isPaused = false;
-        resetCadenceStats();
         timerHandler.removeCallbacks(timerRunnable);
         timerHandler.postDelayed(timerRunnable, 1000);
         updateUI();
@@ -959,8 +961,11 @@ public class MainActivity extends AppCompatActivity {
         if (running == isRunning && paused == isPaused) return;
         isRunning = running;
         isPaused = paused;
-        // 通知栏 STOP 不会走 stopPlayback()，必须在这里归零计时器
-        if (!running) elapsedSeconds = 0;
+        // 通知栏 STOP 不会走 stopPlayback()，必须在这里归零计时器与残留步频
+        if (!running) {
+            elapsedSeconds = 0;
+            lastCadenceSpm = 0.0;
+        }
         timerHandler.removeCallbacks(timerRunnable);
         if (isRunning && !isPaused) {
             timerHandler.postDelayed(timerRunnable, 1000);
@@ -1012,14 +1017,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void resetCadenceStats() {
-        final double[] s = CadenceNative.snapshot();
-        if (s[CadenceNative.STEPS] > 0) {
-            Logx.i(TAG_CADENCE, String.format(Locale.US,
-                    "session avg=%.1f max=%.1f acc=%.2f steps=%d sec=%.0f",
-                    s[CadenceNative.AVG], s[CadenceNative.MAX], s[CadenceNative.ACCURACY],
-                    (long) s[CadenceNative.STEPS], s[CadenceNative.ACTIVE_SEC]));
-        }
-        CadenceNative.reset();
+        CadenceSensor.finishSession();
         lastCadenceSpm = 0.0;
         updateCadenceUi();
     }

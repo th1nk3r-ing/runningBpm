@@ -2,13 +2,16 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 #include "core/CadenceDetector.hpp"
 
 namespace {
 
 cadence::CadenceDetector gDetector;
-constexpr int kSnapshotFields = 9;
+// snapshotRaw 字段：0 cadence, 1 avg, 2 max, 3 accuracy, 4 activeSec,
+// 5 steps, 6 target, 7 tracking, 8 envelope, 9 accuracyValid
+constexpr int kSnapshotFields = 10;
 
 } // namespace
 
@@ -26,10 +29,12 @@ JNIEXPORT void JNICALL Java_com_runbeat_audio_CadenceNative_setSampleRateRaw(JNI
     gDetector.SetSampleRate(static_cast<double>(hz));
 }
 
-JNIEXPORT void JNICALL Java_com_runbeat_audio_CadenceNative_pushRaw(
+JNIEXPORT jboolean JNICALL Java_com_runbeat_audio_CadenceNative_pushRaw(
         JNIEnv*, jclass, jfloat x, jfloat y, jfloat z, jlong tsNanos) {
-    gDetector.Push(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z),
-                   static_cast<std::int64_t>(tsNanos));
+    return gDetector.Push(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z),
+                          static_cast<std::int64_t>(tsNanos))
+                   ? JNI_TRUE
+                   : JNI_FALSE;
 }
 
 JNIEXPORT jdoubleArray JNICALL Java_com_runbeat_audio_CadenceNative_snapshotRaw(JNIEnv* env, jclass) {
@@ -44,6 +49,7 @@ JNIEXPORT jdoubleArray JNICALL Java_com_runbeat_audio_CadenceNative_snapshotRaw(
             snapshot.targetSpm,
             snapshot.tracking ? 1.0 : 0.0,
             snapshot.envelope,
+            snapshot.accuracyValid ? 1.0 : 0.0,
     };
     jdoubleArray out = env->NewDoubleArray(kSnapshotFields);
     if (out != nullptr) {
@@ -52,15 +58,16 @@ JNIEXPORT jdoubleArray JNICALL Java_com_runbeat_audio_CadenceNative_snapshotRaw(
     return out;
 }
 
+// 返回写入 out 的有效点数（前部不足补 0）；out.length > 60 时尾部清零。
 JNIEXPORT jint JNICALL Java_com_runbeat_audio_CadenceNative_historyRaw(
         JNIEnv* env, jclass, jfloatArray out) {
     if (out == nullptr) return 0;
     const jsize length = env->GetArrayLength(out);
+    if (length <= 0) return 0;
     const int capacity = std::min<int>(length, cadence::CadenceDetector::kHistorySize);
-    if (capacity <= 0) return 0;
-    float buffer[cadence::CadenceDetector::kHistorySize] = {};
-    const int valid = gDetector.CopyHistory(buffer, capacity);
-    env->SetFloatArrayRegion(out, 0, capacity, buffer);
+    std::vector<jfloat> buffer(static_cast<std::size_t>(length), 0.0f);
+    const int valid = gDetector.CopyHistory(buffer.data(), capacity);
+    env->SetFloatArrayRegion(out, 0, length, buffer.data());
     return valid;
 }
 

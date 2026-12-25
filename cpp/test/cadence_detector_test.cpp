@@ -10,8 +10,11 @@
 #include "../core/CadenceDetector.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -149,6 +152,7 @@ void TestStationary() {
     std::snprintf(detail, sizeof(detail), "cadence=%.1f steps=%lld env=%.2f",
                   snapshot.cadenceSpm, snapshot.steps, snapshot.envelope);
     Check("stationary rejected", !snapshot.tracking && snapshot.cadenceSpm == 0.0, detail);
+    Check("stationary no steps", snapshot.steps == 0, detail);
 }
 
 void TestGapRecovery() {
@@ -382,6 +386,325 @@ void TestCadenceRamp() {
     Check("ramp follows", snapshot.tracking && std::abs(snapshot.cadenceSpm - 190.0) <= 4.0, detail);
 }
 
+void TestHighCadenceRange() {
+    const double cases[] = {240.0, 250.0, 260.0};
+    for (double spm : cases) {
+        Runner runner;
+        Signal signal;
+        signal.spmStart = spm;
+        runner.Start(spm);
+        runner.Feed(12.0, signal);
+
+        const auto snapshot = runner.detector.GetSnapshot();
+        char detail[128];
+        std::snprintf(detail, sizeof(detail), "spm=%.0f cadence=%.1f steps=%lld",
+                      spm, snapshot.cadenceSpm, snapshot.steps);
+        Check("high cadence steady", snapshot.tracking && std::abs(snapshot.cadenceSpm - spm) <= 3.0, detail);
+    }
+
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 240.0;
+    runner.Start(240.0);
+    runner.Feed(12.0, signal, /*jitter=*/true);
+    const auto snapshot = runner.detector.GetSnapshot();
+    char detail[128];
+    std::snprintf(detail, sizeof(detail), "cadence=%.1f", snapshot.cadenceSpm);
+    Check("240 jitter", snapshot.tracking && std::abs(snapshot.cadenceSpm - 240.0) <= 4.0, detail);
+}
+
+void TestMissedStartStep() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 180.0;
+    signal.skipAtSec = 0.30;   // 跳过第 2 拍
+    runner.Start(180.0);
+    runner.Feed(3.0, signal);
+
+    const auto snapshot = runner.detector.GetSnapshot();
+    char detail[128];
+    std::snprintf(detail, sizeof(detail), "cadence=%.1f tracking=%d steps=%lld",
+                  snapshot.cadenceSpm, snapshot.tracking ? 1 : 0, snapshot.steps);
+    Check("missed second step converges", snapshot.tracking && std::abs(snapshot.cadenceSpm - 180.0) <= 5.0,
+          detail);
+}
+
+void TestSparseStepsTimeout() {
+    Runner runner;
+    Signal running;
+    running.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(6.0, running);
+    const auto before = runner.detector.GetSnapshot();
+
+    Signal sparse;
+    sparse.spmStart = 30.0;   // 每 2s 一拍
+    sparse.swingAmp = 0.5;
+    sparse.noiseAmp = 0.1;
+    runner.Feed(10.0, sparse);
+    const auto after = runner.detector.GetSnapshot();
+
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "beforeTracking=%d tracking=%d cadence=%.1f steps=%lld",
+                  before.tracking ? 1 : 0, after.tracking ? 1 : 0, after.cadenceSpm, after.steps);
+    Check("sparse steps leave tracking", !after.tracking && after.cadenceSpm == 0.0, detail);
+}
+
+void TestShortIntervalsExpire() {
+    Runner runner;
+    Signal running;
+    running.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(6.0, running);
+    const auto before = runner.detector.GetSnapshot();
+
+    Signal artifacts;
+    artifacts.spmStart = 180.0;
+    artifacts.spuriousDelaySec = 0.16;
+    artifacts.spuriousEvery = 1;
+    runner.Feed(4.0, artifacts);
+    const auto after = runner.detector.GetSnapshot();
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "before=%d after=%d cadence=%.1f steps=%lld activeDelta=%.2f",
+                  before.tracking ? 1 : 0, after.tracking ? 1 : 0, after.cadenceSpm, after.steps,
+                  after.activeSec - before.activeSec);
+    Check("short intervals expire episode",
+          before.tracking && !after.tracking && after.cadenceSpm == 0.0 &&
+                  after.steps >= before.steps + 10 && after.activeSec - before.activeSec <= 1.6,
+          detail);
+}
+
+void TestStopThenNewCadence() {
+    Runner runner;
+    Signal fast;
+    fast.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(6.0, fast);
+
+    Signal idle;
+    idle.impactAmp = 0.0;
+    idle.swingAmp = 0.3;
+    idle.noiseAmp = 0.08;
+    runner.Feed(3.0, idle);
+    const auto stopped = runner.detector.GetSnapshot();
+
+    Signal slow;
+    slow.spmStart = 120.0;
+    double firstTracking = 0.0;
+    for (int i = 0; i < 20; ++i) {
+        runner.Feed(0.5, slow);
+        const auto snapshot = runner.detector.GetSnapshot();
+        if (snapshot.tracking && firstTracking == 0.0) firstTracking = snapshot.cadenceSpm;
+    }
+    const auto finalSnapshot = runner.detector.GetSnapshot();
+
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "stopped=%d first=%.1f final=%.1f",
+                  stopped.tracking ? 1 : 0, firstTracking, finalSnapshot.cadenceSpm);
+    Check("stop clears old cadence",
+          !stopped.tracking && stopped.cadenceSpm == 0.0 && firstTracking > 0.0 &&
+                  std::abs(firstTracking - 180.0) > 10.0,
+          detail);
+    Check("stop converges new cadence",
+          finalSnapshot.tracking && std::abs(finalSnapshot.cadenceSpm - 120.0) <= 5.0, detail);
+}
+
+void TestIdleSwitchToFaster() {
+    Runner runner;
+    Signal walk;
+    walk.spmStart = 110.0;
+    walk.swingAmp = 1.5;
+    runner.Start(110.0);
+    runner.Feed(8.0, walk);
+    const auto before = runner.detector.GetSnapshot();
+
+    Signal idle;
+    idle.impactAmp = 0.0;
+    idle.swingAmp = 0.3;
+    idle.noiseAmp = 0.08;
+    runner.Feed(3.5, idle);
+    const auto stopped = runner.detector.GetSnapshot();
+
+    Signal fast;
+    fast.spmStart = 240.0;
+    double firstTracking = 0.0;
+    for (int i = 0; i < 40 && firstTracking == 0.0; ++i) {
+        runner.Feed(0.1, fast);
+        const auto snapshot = runner.detector.GetSnapshot();
+        if (snapshot.tracking) firstTracking = snapshot.cadenceSpm;
+    }
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "before=%.1f stopped=%d first=%.1f",
+                  before.cadenceSpm, stopped.tracking ? 1 : 0, firstTracking);
+    Check("idle switch first tracking aligned",
+          before.tracking && !stopped.tracking && firstTracking > 0.0 &&
+                  std::abs(firstTracking - 240.0) <= 8.0,
+          detail);
+}
+
+void TestPauseWithoutPush() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(10.0, signal);
+    const auto before = runner.detector.GetSnapshot();
+    float histBefore[cadence::CadenceDetector::kHistorySize] = {};
+    const int validBefore = runner.detector.CopyHistory(histBefore, cadence::CadenceDetector::kHistorySize);
+
+    runner.ts += kSecondNs;
+    const bool trackingAfter = runner.detector.Push(0.0f, 0.0f, 9.81f, runner.ts);
+    const auto after = runner.detector.GetSnapshot();
+    float histAfter[cadence::CadenceDetector::kHistorySize] = {};
+    const int validAfter = runner.detector.CopyHistory(histAfter, cadence::CadenceDetector::kHistorySize);
+
+    bool historySame = validBefore == validAfter;
+    for (int i = 0; i < cadence::CadenceDetector::kHistorySize && historySame; ++i) {
+        if (histBefore[i] != histAfter[i]) historySame = false;
+    }
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "active %.3f->%.3f avg %.3f->%.3f acc %.3f->%.3f valid %d->%d",
+                  before.activeSec, after.activeSec, before.avgSpm, after.avgSpm,
+                  before.accuracy, after.accuracy, validBefore, validAfter);
+    Check("pause keeps stats", before.tracking && trackingAfter && after.tracking &&
+                                      after.activeSec == before.activeSec &&
+                                      after.avgSpm == before.avgSpm &&
+                                      after.accuracy == before.accuracy &&
+                                      after.accuracyValid == before.accuracyValid,
+          detail);
+    Check("pause keeps history", historySame && validAfter <= cadence::CadenceDetector::kHistorySize, detail);
+}
+
+void TestContinuousNan() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(6.0, signal);
+    const auto before = runner.detector.GetSnapshot();
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    bool tracking = true;
+    for (int i = 0; i < 600; ++i) {
+        runner.ts += 5 * 1000000LL;
+        tracking = runner.detector.Push(nan, 0.0f, 0.0f, runner.ts);
+    }
+    const auto after = runner.detector.GetSnapshot();
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "beforeTracking=%d ret=%d tracking=%d cadence=%.1f",
+                  before.tracking ? 1 : 0, tracking ? 1 : 0, after.tracking ? 1 : 0, after.cadenceSpm);
+    Check("continuous NaN clears tracking", before.tracking && !tracking && !after.tracking &&
+                                                   after.cadenceSpm == 0.0,
+          detail);
+}
+
+void TestSampleRateChange() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 180.0;
+    runner.Start(180.0, 200.0);
+    runner.Feed(6.0, signal);
+    const auto before = runner.detector.GetSnapshot();
+
+    runner.detector.SetSampleRate(100.0);
+    runner.sampleRate = 100.0;
+    runner.Feed(6.0, signal);
+    const auto after = runner.detector.GetSnapshot();
+    const long long added = after.steps - before.steps;
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "before=%.1f after=%.1f addedSteps=%lld",
+                  before.cadenceSpm, after.cadenceSpm, added);
+    Check("sample rate change stable",
+          after.tracking && std::abs(after.cadenceSpm - 180.0) <= 3.0 &&
+                  added >= 16 && added <= 19,
+          detail);
+
+    Runner rejected;
+    Signal signal2;
+    signal2.spmStart = 180.0;
+    rejected.Start(180.0, 200.0);
+    rejected.detector.SetSampleRate(24.0);
+    rejected.Feed(6.0, signal2);
+    const auto rejectedSnapshot = rejected.detector.GetSnapshot();
+    char detail2[160];
+    std::snprintf(detail2, sizeof(detail2), "cadence=%.1f steps=%lld",
+                  rejectedSnapshot.cadenceSpm, rejectedSnapshot.steps);
+    Check("invalid sample rate rejected",
+          rejectedSnapshot.tracking && std::abs(rejectedSnapshot.cadenceSpm - 180.0) <= 3.0,
+          detail2);
+}
+
+void TestHistoryCapacity() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(12.0, signal);
+
+    float history[10];
+    std::fill(std::begin(history), std::end(history), -1.0f);
+    const int valid = runner.detector.CopyHistory(history, 10);
+    char detail[128];
+    std::snprintf(detail, sizeof(detail), "valid=%d newest=%.1f", valid, history[9]);
+    Check("history capacity slice", valid == 10 && history[9] > 150.0f, detail);
+}
+
+void TestAccuracyValid() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(3.4, signal);
+    const auto early = runner.detector.GetSnapshot();
+    char earlyDetail[200];
+    std::snprintf(earlyDetail, sizeof(earlyDetail), "tracking=%d active=%.2f acc=%.2f valid=%d",
+                  early.tracking ? 1 : 0, early.activeSec, early.accuracy, early.accuracyValid ? 1 : 0);
+    Check("accuracy invalid before settle",
+          early.tracking && early.activeSec >= 0.5 && !early.accuracyValid && early.accuracy == 0.0,
+          earlyDetail);
+
+    runner.Feed(0.8, signal);
+    const auto stable = runner.detector.GetSnapshot();
+    char stableDetail[200];
+    std::snprintf(stableDetail, sizeof(stableDetail), "tracking=%d active=%.2f acc=%.2f valid=%d",
+                  stable.tracking ? 1 : 0, stable.activeSec, stable.accuracy, stable.accuracyValid ? 1 : 0);
+    Check("accuracy valid after settle",
+          stable.tracking && stable.accuracyValid && stable.accuracy > 0.5, stableDetail);
+}
+
+void TestLargeTimestampJump() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(10.0, signal);
+    const auto before = runner.detector.GetSnapshot();
+    float histBefore[cadence::CadenceDetector::kHistorySize] = {};
+    const int validBefore = runner.detector.CopyHistory(histBefore, cadence::CadenceDetector::kHistorySize);
+
+    runner.ts += 3600LL * kSecondNs;
+    const auto start = std::chrono::steady_clock::now();
+    runner.detector.Push(0.0f, 0.0f, 9.81f, runner.ts);
+    const double elapsedMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+    const auto after = runner.detector.GetSnapshot();
+    float histAfter[cadence::CadenceDetector::kHistorySize] = {};
+    const int validAfter = runner.detector.CopyHistory(histAfter, cadence::CadenceDetector::kHistorySize);
+
+    bool historySame = validBefore == validAfter;
+    for (int i = 0; i < cadence::CadenceDetector::kHistorySize && historySame; ++i) {
+        if (histBefore[i] != histAfter[i]) historySame = false;
+    }
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "elapsed=%.3fms tracking=%d cadence=%.1f valid=%d->%d steps=%lld",
+                  elapsedMs, after.tracking ? 1 : 0, after.cadenceSpm, validBefore, validAfter, after.steps);
+    Check("large timestamp jump bounded",
+          elapsedMs < 50.0 && !after.tracking && after.cadenceSpm == 0.0 &&
+                  after.steps == before.steps && historySame &&
+                  validAfter <= cadence::CadenceDetector::kHistorySize,
+          detail);
+}
+
 } // namespace
 
 int main() {
@@ -400,6 +723,18 @@ int main() {
     TestWalkCadence();
     TestStopTimeout();
     TestCadenceRamp();
+    TestHighCadenceRange();
+    TestMissedStartStep();
+    TestSparseStepsTimeout();
+    TestShortIntervalsExpire();
+    TestStopThenNewCadence();
+    TestIdleSwitchToFaster();
+    TestPauseWithoutPush();
+    TestContinuousNan();
+    TestSampleRateChange();
+    TestHistoryCapacity();
+    TestAccuracyValid();
+    TestLargeTimestampJump();
 
     if (g_failures == 0) {
         std::printf("\nALL PASS\n");

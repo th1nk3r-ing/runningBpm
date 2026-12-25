@@ -95,7 +95,8 @@
 - 打开期间 1 秒刷新，关闭不影响后台累计。
 - 曲线取 native 的 60 点环形缓冲，重开面板保留历史。
 - 曲线纵轴以 150–210 SPM 为基准：`[min(150, 有效值, 目标) − 5, max(210, 有效值, 目标) + 5]`，无数据时显示空态。
-- 停止状态下打开面板显示上一次运行结果，直到下次 `START` 归零。
+- 跟拍率在 `accuracyValid == 0` 时显示 `—`；当前偏差文本与配色按取整后的整数判定。
+- 完全停止后统计归零，面板为空态（平均值/最高/跟拍率/偏差显示 `—`，曲线显示暂无数据）。
 
 ### 2.3 数值格式
 
@@ -106,7 +107,7 @@
 | 偏差 | 带符号整数，`+3` / `-4` |
 | 跟拍率 | 整数百分比 |
 | 步数 | 千分位 |
-| 时长 | `HH:MM:SS` |
+| 有效时长 | `HH:MM:SS` |
 
 ---
 
@@ -163,12 +164,13 @@ struct Snapshot {
     double cadenceSpm;   // 0 = 未跟踪
     double avgSpm;
     double maxSpm;
-    double accuracy;     // 0..1
+    double accuracy;     // 0..1；accuracySec < 0.5 时为 0
     double activeSec;
     double targetSpm;
     long long steps;
     bool tracking;
     double envelope;     // 当前包络，仅用于真机标定日志
+    bool accuracyValid;  // accuracySec >= 0.5，accuracy 可显示
 };
 
 class CadenceDetector {
@@ -177,10 +179,11 @@ public:
 
     void Reset() noexcept;
     void SetTarget(double spm) noexcept;
-    void SetSampleRate(double hz) noexcept;   // 传入实测采样率，默认 200
-    void Push(float x, float y, float z, std::int64_t tsNanos) noexcept;
+    void SetSampleRate(double hz) noexcept;   // 合法范围 50–2000 Hz；变更后下一有效样本重同步并跳过判步
+    bool Push(float x, float y, float z, std::int64_t tsNanos) noexcept;   // 返回 push 后 tracking
     Snapshot GetSnapshot() const noexcept;
-    void CopyHistory(float* out, int n) const noexcept;   // 0.0 = 该秒无数据
+    // 写入旧→新，前部不足补 0；0.0 = 该秒无数据；返回实际有效点数 min(capacity, available)
+    int CopyHistory(float* out, int capacity) const noexcept;
 };
 
 } // namespace cadence
@@ -189,28 +192,29 @@ public:
 ### 3.2 处理流程
 
 1. 合成幅值 `m = √(x² + y² + z²)`，与手机朝向无关。
-2. **两级级联**带通（4 阶）保留 5–25 Hz：每级 RBJ 二阶，`fc = 11.2 Hz`、`Q = 0.56`。手臂摆动（约 1.5 Hz）衰减约 −35 dB，有效通带约 6.5–19 Hz。
-3. 整流后取快包络 `E = EMA(|bp|, τ = 0.1s)`。
-4. 动态阈值：`|bp|` 上穿 `max(0.55E, 0.6 m/s²)` 判定进入峰值区，回落至 `max(0.25E, 0.2 m/s²)` 重新武装；步点后 100 ms 内不重新武装。
-5. 步点时刻取上穿阈值的线性插值位置，消除采样量化误差。
-6. 步间隔：不应期 250 ms；有效区间 250–1500 ms；超过 1500 ms 的间隔丢弃，窗口内其余间隔保留。
-7. 抗污染：`|60/dt − ĉ| > 12%·ĉ` 判为粗差，计入步数但不入窗；连续 4 次粗差判定为真实换挡，窗口重置并以最后一个间隔重新起步。
-8. 步频：`median(最近 5 个间隔)`（不足 5 个用全部）→ `60 / median` → EMA(`α=0.35`)；≥ 4 步出首个值。
-9. 显示：变化率限制为加速 20 SPM/s、减速 40 SPM/s；首次获得估计时直接对齐（人无法从 0 缓慢加速到跑步步频）。
-10. 跟踪：连续 2.5 s 无步点退出显示；间隔窗口在连续 8 s 无新步点时清空。
+2. 输入有效性与连续性：首个有效样本、`SetSampleRate` 变更后、gap 恢复（相邻样本间隔 > 100 ms）以及非有限样本后的首个有效样本，按当前幅值 Prime 两级滤波器（带通稳态输出为 0）并跳过该样本判步。gap 与非有限样本不累计统计、不推进显示斜率与曲线（历史冻结，恢复后追加）；非有限样本仍推进 2.5 s 超时并发布快照。
+3. **两级级联**带通（4 阶）保留 5–25 Hz：每级 RBJ 二阶，`fc = 11.2 Hz`、`Q = 0.56`。手臂摆动（约 1.5 Hz）衰减约 −35 dB，有效通带约 6.5–19 Hz。
+4. 整流后取快包络 `E = EMA(|bp|, τ = 0.1s)`。
+5. 动态阈值：`|bp|` 上穿 `max(0.55E, 0.6 m/s²)` 判定进入峰值区，回落至 `max(0.25E, 0.2 m/s²)` 重新武装；步点后 100 ms 内不重新武装。
+6. 步点时刻取上穿阈值的线性插值位置，消除采样量化误差。
+7. 步间隔：不应期 150 ms（更短不判步）；150–200 ms 计步但不入窗；有效区间 200–1500 ms；超过 1500 ms 的长间隔计步并清除 episode（间隔窗口、平滑、显示、跟踪状态与资格），重新捕获需 3 个有效接受间隔。gap、非有限样本、超时、采样率变更、重同步及接受间隔都会清零离群计数。
+8. 抗污染：`|60/dt − ĉ| > 12%·ĉ` 判为粗差，计入步数但不入窗；连续 4 次粗差以 4 个候选间隔的中位数重置窗口并保留原跟踪资格。
+9. 步频：`median(最近 5 个间隔)`（不足 5 个用全部）→ `60 / median` → EMA(`α=0.35`)；满 3 个有效接受间隔才建立跟踪资格。
+10. 显示：变化率限制为加速 20 SPM/s、减速 40 SPM/s；首次获得估计时直接对齐（人无法从 0 缓慢加速到跑步步频）。
+11. 跟踪：连续 2.5 s 无有效步点清除 episode（间隔窗口、平滑、显示、跟踪状态与资格，步数与累计统计保留），重新捕获需 3 个有效接受间隔；无独立的 8 s 清窗。
 
 ### 3.3 统计口径
 
 | 指标 | 定义 |
 | --- | --- |
 | 步数 | 确认步点总数（含未入窗的离群间隔） |
-| 有效时长 | `tracking` 且距上一拍 ≤ 1.5 s 时累计 |
+| 有效时长 | `tracking` 且距上一有效步点 ≤ 1.5 s 时按连续样本间隔累计（gap / 非有限 / 重同步样本不累计） |
 | 平均步频 | `∫ĉ dt / 有效时长`（时间加权，避免按步数相除时的量化跳动） |
 | 最高步频 | 进入跟踪 2 s 后平滑值的最大值 |
-| 跟拍率 | 跟踪满 2 s 后，`|显示值 − 目标| ≤ 3` 的时长占比（起步收敛期不计入分子分母） |
-| 曲线 | 1 Hz 采样平滑步频，60 点环形缓冲；非跟踪秒写 `0.0` |
+| 跟拍率 | 跟踪满 2 s 后，`|显示值 − 目标| ≤ 3` 的时长占比（起步收敛期不计入分子分母）；`accuracySec < 0.5` 时 `accuracy = 0` 且 `accuracyValid = false` |
+| 曲线 | 按连续采样时间累计 1 Hz 采样平滑步频，60 点环形缓冲；非跟踪秒写 `0.0`；暂停 / gap 期间冻结，不补 0 |
 
-间隔离群处理：偏离当前平滑步频超过 12% 的间隔计入步数但不入窗；连续 4 次离群视为换挡，窗口重置但保留统计与显示值。
+间隔离群处理：偏离当前平滑步频超过 12% 的间隔计入步数但不入窗；连续 4 次离群以 4 个候选间隔的中位数重置窗口并保留原跟踪资格。超过 1.50 s 的长间隔计步并清除 episode（窗口 / 平滑 / 显示 / 跟踪资格），需 3 个有效间隔重新捕获；累计统计不随 episode 清除回退。`CopyHistory` 返回实际写入的有效点数 `min(capacity, available)`，前部补 0。
 
 `SetTarget` 只影响后续跟拍率累计，历史数值不重算。
 
@@ -218,25 +222,27 @@ public:
 
 | 参数 | 值 |
 | --- | --- |
-| 采样率 | 请求 200 Hz；按实测平均间隔校准滤波器 |
+| 采样率 | 请求 200 Hz；native 合法范围 50–2000 Hz；按实测平均间隔校准滤波器 |
 | 带通 | 5–25 Hz，两级 RBJ 二阶级联，`fc 11.2 Hz`，`Q 0.56` |
 | 包络 | `EMA(|bp|, τ=0.1s)` |
 | 上穿 / 重武装 | `max(0.55E, 0.6 m/s²)` / `max(0.25E, 0.2 m/s²)` |
 | 重新武装屏蔽 | 步点后 100 ms |
-| 不应期 | 250 ms |
-| 有效间隔 | 250–1500 ms；超过则丢弃该间隔 |
-| 窗口清空 | 连续 8000 ms 无新步点 |
-| 退出跟踪 | 2500 ms |
+| 不应期 | 150 ms |
+| 有效间隔 | 200–1500 ms；150–200 ms 计步不入窗；> 1500 ms 计步并清除 episode |
+| 样本连续阈值 | 100 ms（超过视为 gap，重同步并跳过判步） |
+| episode 清除 | 连续 2500 ms 无有效步点；重新捕获需 3 个有效接受间隔 |
+| 退出跟踪 | 2500 ms（随 episode 清除） |
 | 间隔窗口 | 中位数，最近 5 个 |
 | 离群门限 | 偏离平滑步频 12% |
-| 连续离群重置 | 4 次 |
+| 离群计数清零 | 超过 1.50 s 长间隔 / gap / 非有限 / 超时 / 采样率变更 / 重同步 / 接受间隔 |
+| 连续离群重置 | 4 次，取 4 个候选间隔中位数，保留原跟踪资格 |
 | 平滑系数 | 0.35 |
 | 显示斜率 | 加速 20 / 减速 40 SPM/s |
 | 显示范围 | 90–260 SPM |
-| 首值门槛 | 4 步 |
-| 曲线 | 1 Hz × 60 点 |
+| 首值门槛 | 3 个有效接受间隔 |
+| 曲线 | 1 Hz × 60 点（按连续采样时间累计，暂停/gap 冻结不补 0） |
 
-阈值与包络下限为首版取值，用真机 60 秒跑步日志标定后固化。采样率在启动后 1 秒内由实际平均间隔估计，偏差超过 20% 时按实测值重算带通系数，日志记录请求值与实测值。
+阈值与包络下限为首版取值，用真机 60 秒跑步日志标定后固化。采样率在启动后 1 秒内由实际平均间隔估计，首个样本只作窗口起点不计入计数；偏差超过 20% 时按实测值重算带通系数，日志记录请求值与实测值。校准状态跨 pause/resume 保留；基准是 native 当前实际生效的采样率（仅合法范围 50–2000 Hz 且真正调用 `setSampleRate` 后才更新），后续窗口偏离该基准超过 20% 时再次重算并告警。
 
 ### 3.5 线程与性能
 
@@ -252,46 +258,52 @@ public:
 ### 4.1 采样
 
 - `CadenceSensor`：`SensorManager` + 专用 `HandlerThread`，以 `samplingPeriodUs = 5000`（请求 200 Hz）注册 `TYPE_ACCELEROMETER`，回调中用 `SensorEvent.timestamp` 作为时间戳。
-- 启动后 1 秒内统计实际平均间隔，估算真实采样率；偏差超过 20% 时调用 `setSampleRate` 重算带通，并在日志中记录请求值与实测值。
+- 启动后 1 秒内统计实际平均间隔，估算真实采样率；首个样本只作窗口起点不计入计数；偏差超过 20% 时调用 `setSampleRate` 重算带通，并在日志中记录请求值与实测值。校准状态跨 pause/resume 保留，基准为 native 当前实际生效采样率；首次校准不改变基准（未触发重算时），运行中偏离该基准超过 20% 且实测值在合法范围 50–2000 Hz 内时再次重算并 warn；超范围实测值只告警忽略，不更新基准。
+- `stop()` 先置 `running = false`、移除回调并等待在途回调结束，避免随后的 `reset` 被在途样本污染；传感器缺失或注册失败会锁存，只报一次 `error`，后续不再尝试启动。
 - 不申请 `ACTIVITY_RECOGNITION`，不使用 `TYPE_STEP_DETECTOR`；原始加速度计无需运行时权限。
 - 传感器不可用时 `isAvailable() == false`，主页面环形区显示不支持提示，其余功能正常。
 
 ### 4.2 生命周期
 
-采样由 `MetronomeService` 持有，随 `currentRunning && !currentPaused` 开关：
+采样由 `MetronomeService` 持有，随 `currentRunning && !currentPaused` 开关。Service 在 `onCreate`（含 sticky 进程重建恢复）和每次启动采样前（`syncPlaybackGuards`）同步当前目标 BPM 到 native。所有完全停止入口统一按「停采样 → 有步数时写一次会话小结 → reset」收尾；暂停不 reset、不写小结。
 
 | 触发点 | 动作 |
 | --- | --- |
-| `START` / `RESUME` | `CadenceSensor.start()`；`START` 时 `CadenceNative.reset()` |
-| `PAUSE` | `CadenceSensor.stop()`，保留最后一次读数用于变灰显示 |
-| 长按停止（`stopPlayback`） | `CadenceSensor.stop()` + `CadenceNative.reset()` |
-| `RESTART` | `CadenceNative.reset()`，保持采集中 |
-| Service `onDestroy` | `CadenceSensor.stop()` |
+| `START` | 先收尾旧会话（有步数写小结）并 reset；服务同步目标 BPM 后 `CadenceSensor.start()` |
+| `RESUME` | `CadenceSensor.start()`，不 reset，继续累计 |
+| `PAUSE` | 同步 `CadenceSensor.stop()`，不 reset、不写小结；保留最后一次读数用于变灰显示 |
+| `RESTART` | 停采样、收尾旧会话（有步数写小结）并 reset，服务随后重新开始采样 |
+| 长按停止 / `Back`（`stopPlayback`） | 停采样 → 写一次会话小结（步数 > 0）→ reset，清除残留读数；`stopExplicitly` 结束服务 |
+| 通知栏停止 | `handleStopRequest`：停采样 → 写小结 → reset |
+| 最近任务划掉 | 同通知栏停止（`onTaskRemoved` → `handleStopRequest`） |
+| `stopExplicitly` / Service `onDestroy` | 活跃会话由调用方在 `stopExplicitly` 前通过 `finishCadenceSessionNow()` 收尾（无活跃会话的 `onDestroy` 分支无需收尾）；`onDestroy` 只停采样并清理状态，不再 reset，避免延迟销毁影响新会话；系统回收不 reset 以保留恢复态 |
 
-Activity 只读数据，销毁与重建不影响采样与统计。
+`CadenceSensor.stop()` 先置 `running = false` 并清理回调，等待在途回调结束后再返回，防止随后的 `reset` 被在途样本污染。Activity 只读数据，销毁与重建不影响采样与统计。
 
 ### 4.3 桥接
 
-`CadenceNative` 沿用 `AudioEngine` 的降级模式：静态块加载 `runbeat`，私有 `*Raw` 方法，库未加载时公开方法为空实现。
+`CadenceNative` 沿用 `AudioEngine` 的降级模式：静态块加载 `runbeat`，私有 `*Raw` 方法，库未加载时公开方法安全降级（`snapshot` 返回全 0，`history` 清零 `out` 并返回 0，`push` 返回 `false`）。
 
 ```java
 public final class CadenceNative {
-    public static native void reset();
-    public static native void setTarget(double spm);
-    public static native void setSampleRate(double hz);
-    public static native void push(float x, float y, float z, long tsNanos);
-    /** [cadence, avg, max, accuracy, activeSec, steps, target, tracking(0/1), envelope] */
-    public static native double[] snapshot();
-    /** 返回有效点数，out 中 0.0 表示该秒无数据 */
-    public static native int history(float[] out);
+    public static void reset();
+    public static void setTarget(double spm);
+    public static void setSampleRate(double hz);   // 合法范围 50–2000 Hz
+    public static boolean push(float x, float y, float z, long tsNanos);   // 返回 push 后 tracking
+    /** [cadence, avg, max, accuracy, activeSec, steps, target, tracking(0/1), envelope, accuracyValid(0/1)] */
+    public static double[] snapshot();
+    /** 写入 out，前部不足补 0，超 60 点尾部清零；返回有效点数 */
+    public static int history(float[] out);
 }
 ```
+
+JNI `pushRaw` 返回 `jboolean`；`snapshotRaw` 固定 10 字段，索引 9 为 `accuracyValid`；`historyRaw` 将整个 `out` 先清零，写入 `min(length, 60)` 个点，`length > 60` 时尾部保持 0。
 
 ### 4.4 界面接线
 
 - `CadenceRingView` 自绘圆环弧与目标刻度，不绘制文字；中心数字、标签、副行由叠放的 `TextView` 承载。
 - `CadenceChartView` 自绘 60 点曲线、目标虚线、渐变填充。
-- `CadenceStatsDialog` 承载面板，持有 1 s 刷新回调，关闭时移除。
+- `CadenceStatsDialog` 承载面板，持有 1 s 刷新回调，关闭时移除；跟拍率按 `accuracyValid` 决定是否显示 `—`，当前偏差文本与配色按取整后的整数判定，native 不可用或目标 ≤ 0 时回退到当前 BPM。
 - `MainActivity` 在现有 1 s `timerRunnable` 内读取快照并刷新环形、步数；暂停/停止分支补一次刷新，避免停留在旧值。
 - 停止状态下环心显示目标 BPM，沿用 `tvBpm` 的点击弹窗与 `animateBpmChange`。
 - 锁定逻辑保持现有范围，环形、步数、统计入口不参与禁用。
@@ -302,11 +314,11 @@ public final class CadenceNative {
 
 | 级别 | 事件 | 内容 |
 | --- | --- | --- |
-| `error` | 传感器缺失 / `registerListener` 失败 | 一次，界面同时落到「等待步伐」 |
-| `warn` | 实测采样率偏离 200 Hz 超过 20% | `rate rebalanced requested=… actual=…`，native 重算带通 |
-| `info` | 传感器起停、首次采样率校准 | `sensor started/stopped`、`rate calibrated actual=…` |
+| `error` | 传感器缺失 / `registerListener` 失败 | 失败锁存，只报一次；界面同时落到「等待步伐」 |
+| `warn` | 实测采样率偏离 200 Hz / 当前生效采样率超过 20% | 首次 `rate rebalanced requested=… actual=…`，运行中 `rate rebalanced calibrated=… actual=…`；native 重算带通；超出 50–2000 Hz 记 `rate ignored out of range actual=…` 且不更新基准 |
+| `info` | 传感器起停、首次采样率校准 | `sensor started/stopped`、`rate calibrated requested=… actual=…`（仅首次） |
 | `info` | 跟踪边界 | `tracking acquired spm=… steps=…` / `tracking lost steps=… sec=…` |
-| `info` | 会话小结 | START / RESTART / 完全停止时 `session avg/max/acc/steps/sec`，步数为 0 不写 |
+| `info` | 会话小结 | START / RESTART / 各完全停止入口时 `session avg/max/acc/steps/sec`，步数为 0 不写 |
 | `debug` | 周期汇总 | 跟踪中 1 s、空闲 5 s；`cadence/avg/max/acc/steps/env/tracking/requestedHz/actualHz` |
 
 汇总行两档密度的原因：跟踪中要保留标定与复盘所需的分辨率，空闲时全是 `cadence=0 tracking=0`，按 1 Hz 打点会让文件轮转的可回溯时长从约 3 小时掉到 2.2 小时。真机标定时只看 `tracking=1` 的段落即可。
@@ -315,7 +327,7 @@ public final class CadenceNative {
 
 `values/strings.xml` 与 `values-en/strings.xml` 同步新增：
 
-`label_spm`、`label_target`、`label_delta`、`label_avg`、`label_max`、`label_accuracy`、`label_steps`、`label_elapsed`、`label_waiting`、`label_no_sensor`、`label_stats`、`label_stats_title`、`label_trend_60s`、`msg_start_for_cadence`、`msg_paused`。
+`label_spm`、`label_target`、`label_delta`、`label_avg`、`label_max`、`label_accuracy`、`label_steps`、`label_elapsed`（“有效时长” / “Active Time”）、`label_waiting`、`label_no_sensor`、`label_stats`、`label_stats_title`、`label_trend_60s`、`msg_start_for_cadence`、`msg_paused`。
 
 颜色新增 `cadence_warn` `#FFC107`、`cadence_bad` `#F44336`。
 
@@ -355,6 +367,7 @@ public final class CadenceNative {
 | 粗差注入（2% 漏步 + 1% 双触发） | 显示 180±5，全程 ≤ 195 |
 | 起步（站立→170） | 2s 内出数，不爬坡 |
 
+当前参数的回归基线：不应期 0.15 s、有效间隔 0.20–1.50 s、3 个有效间隔建立跟踪、2.5 s 无有效步点清除 episode。新增回归覆盖：240–260 SPM 稳态与抖动、起步漏第 2 步后收敛、稀疏步点超时退出、停止后换步频收敛、空闲后直接对齐新步频、无 Push 暂停保持统计与历史、连续 NaN 清除跟踪、运行中采样率变更与非法采样率拒绝、历史容量切片、`accuracyValid` 阈值、大时间戳跳变有界且不污染历史。
 
 ### 6.2 真机验收
 

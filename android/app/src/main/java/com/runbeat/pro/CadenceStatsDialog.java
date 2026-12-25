@@ -24,7 +24,7 @@ final class CadenceStatsDialog {
 
     private CadenceStatsDialog() {}
 
-    static void show(Context context, int accentColor) {
+    static void show(Context context, int accentColor, double fallbackTargetBpm) {
         final Dialog dialog = new Dialog(context);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         final View root = LayoutInflater.from(context).inflate(R.layout.dialog_cadence_stats, null);
@@ -53,13 +53,16 @@ final class CadenceStatsDialog {
             @Override
             public void run() {
                 final double[] snapshot = CadenceNative.snapshot();
-                final float target = (float) snapshot[CadenceNative.TARGET];
-                final double delta = snapshot[CadenceNative.CADENCE] - target;
+                double target = snapshot[CadenceNative.TARGET];
+                if (!CadenceNative.isAvailable() || target <= 0.0) {
+                    target = fallbackTargetBpm;
+                }
+                final long delta = Math.round(snapshot[CadenceNative.CADENCE] - target);
                 final boolean tracking = snapshot[CadenceNative.TRACKING] != 0;
 
                 tvAvg.setText(spmText(snapshot[CadenceNative.AVG]));
                 tvMax.setText(spmText(snapshot[CadenceNative.MAX]));
-                tvAccuracy.setText(percentText(snapshot[CadenceNative.ACCURACY], snapshot[CadenceNative.ACTIVE_SEC]));
+                tvAccuracy.setText(percentText(snapshot[CadenceNative.ACCURACY], snapshot[CadenceNative.ACCURACY_VALID] != 0));
                 tvElapsed.setText(durationText(snapshot[CadenceNative.ACTIVE_SEC]));
                 tvSteps.setText(context.getString(R.string.label_steps_fmt,
                         String.format(Locale.getDefault(), "%,d", (long) snapshot[CadenceNative.STEPS])));
@@ -73,7 +76,7 @@ final class CadenceStatsDialog {
                     tvDelta.setTextColor(ContextCompat.getColor(context, R.color.textSecondary));
                 }
 
-                final int valid = CadenceNative.history(history);
+                CadenceNative.history(history);
                 boolean hasData = false;
                 for (float value : history) {
                     if (value > 0f) {
@@ -83,7 +86,7 @@ final class CadenceStatsDialog {
                 }
                 chart.setVisibility(hasData ? View.VISIBLE : View.INVISIBLE);
                 tvChartEmpty.setVisibility(hasData ? View.GONE : View.VISIBLE);
-                chart.setData(history, target, accentColor);
+                chart.setData(history, (float) target, accentColor);
 
                 handler.postDelayed(this, 1000);
             }
@@ -108,8 +111,8 @@ final class CadenceStatsDialog {
         return spm >= 1.0 ? String.valueOf(Math.round(spm)) : "—";
     }
 
-    private static String percentText(double accuracy, double activeSec) {
-        return activeSec >= 0.5 ? String.format(Locale.US, "%.0f%%", accuracy * 100.0) : "—";
+    private static String percentText(double accuracy, boolean accuracyValid) {
+        return accuracyValid ? String.format(Locale.US, "%.0f%%", accuracy * 100.0) : "—";
     }
 
     private static String durationText(double seconds) {
@@ -117,15 +120,14 @@ final class CadenceStatsDialog {
         return String.format(Locale.US, "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60);
     }
 
-    private static String signed(double value) {
-        final long rounded = Math.round(value);
-        return String.format(Locale.US, "%+d", rounded);
+    private static String signed(long value) {
+        return String.format(Locale.US, "%+d", value);
     }
 
-    private static int deltaColor(Context context, double delta, int accentColor) {
-        final double abs = Math.abs(delta);
-        if (abs <= 3.0) return accentColor;
-        if (abs <= 6.0) return ContextCompat.getColor(context, R.color.cadence_warn);
+    private static int deltaColor(Context context, long delta, int accentColor) {
+        final long abs = Math.abs(delta);
+        if (abs <= 3) return accentColor;
+        if (abs <= 6) return ContextCompat.getColor(context, R.color.cadence_warn);
         return ContextCompat.getColor(context, R.color.cadence_bad);
     }
 }

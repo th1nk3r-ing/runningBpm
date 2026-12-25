@@ -21,6 +21,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
 import com.runbeat.audio.AudioEngine;
+import com.runbeat.audio.CadenceNative;
 import com.runbeat.audio.Logx;
 
 import java.util.Locale;
@@ -105,6 +106,18 @@ public class MetronomeService extends Service {
         context.stopService(new Intent(context, MetronomeService.class));
     }
 
+    /** 立即停止当前实例的传感器采样（主线程调用），不写小结也不 reset。 */
+    public static void stopCadenceSamplingNow() {
+        MetronomeService s = instance;
+        if (s != null && s.cadenceSensor != null) s.cadenceSensor.stop();
+    }
+
+    /** 收尾步频会话：先停采样，再写小结并重置统计（主线程调用）。 */
+    public static void finishCadenceSessionNow() {
+        stopCadenceSamplingNow();
+        CadenceSensor.finishSession();
+    }
+
     /** WakeLock 最长持有时间：4 小时，超时自动释放，防止进程被杀后 CPU 永不休眠 */
     private static final long WAKE_LOCK_TIMEOUT_MS = 4 * 3600 * 1000L;
 
@@ -166,6 +179,9 @@ public class MetronomeService extends Service {
         preferences = new PreferencesManager(this);
         cadenceSensor = new CadenceSensor(this);
         Logx.init(this, preferences.getLogToFile());
+        // 新 Service 实例对应新的 CadenceSensor 校准基准；pause/resume 不会重建 Service。
+        CadenceNative.setSampleRate(200.0);
+        CadenceNative.setTarget(currentBpm);
         createNotificationChannel();
         startForeground(NOTIFICATION_ID, buildNotification());
         // Service 是通话监听唯一持有者：进程被杀 + START_STICKY 重启后仍能自动暂停
@@ -242,6 +258,7 @@ public class MetronomeService extends Service {
     /** 通知栏「停止」：结束播放、释放引擎并清除可恢复运行态；须在主线程调用。 */
     private void handleStopRequest() {
         Logx.i(TAG, "stop requested");
+        finishCadenceSessionNow();
         AudioEngine.nativeStop();
         AudioEngine.destroy();
         currentRunning = false;
@@ -252,7 +269,6 @@ public class MetronomeService extends Service {
         streamHealthHandler.removeCallbacks(streamHealthRunnable);
         unregisterNoisyReceiver();
         releaseWakeLock();
-        if (cadenceSensor != null) cadenceSensor.stop();
         notifyPlaybackStateChanged();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
@@ -449,6 +465,7 @@ public class MetronomeService extends Service {
         syncWakeLock();
         if (currentRunning && !currentPaused) {
             registerNoisyReceiver();
+            CadenceNative.setTarget(currentBpm);
             if (cadenceSensor != null) cadenceSensor.start();
         } else {
             unregisterNoisyReceiver();

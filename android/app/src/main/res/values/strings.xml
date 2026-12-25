@@ -83,7 +83,7 @@
     <string name="label_avg">平均</string>
     <string name="label_max">最高</string>
     <string name="label_accuracy">跟拍</string>
-    <string name="label_elapsed">时长</string>
+    <string name="label_elapsed">有效时长</string>
     <string name="label_trend_60s">步频趋势（近 60s）</string>
     <string name="label_no_data">暂无数据</string>
     <string name="label_current_delta_fmt">当前偏差 %1$s SPM</string>

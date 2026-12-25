@@ -83,7 +83,7 @@
     <string name="label_avg">Avg</string>
     <string name="label_max">Max</string>
     <string name="label_accuracy">On target</string>
-    <string name="label_elapsed">Time</string>
+    <string name="label_elapsed">Active Time</string>
     <string name="label_trend_60s">Cadence trend (60s)</string>
     <string name="label_no_data">No data yet</string>
     <string name="label_current_delta_fmt">Now %1$s SPM</string>

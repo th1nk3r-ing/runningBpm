@@ -24,6 +24,7 @@ struct Snapshot {
     long long steps = 0;
     bool tracking = false;
     double envelope = 0.0;      // 当前包络，仅供真机标定日志
+    bool accuracyValid = false; // accuracySec_ >= 0.5 且 accuracy 可显示
 };
 
 class CadenceDetector {
@@ -44,17 +45,21 @@ public:
         published_.targetSpm = targetSpm_;
     }
 
+    /** 合法范围 50–2000 Hz；变更后下一有效样本重新 Prime 滤波器并跳过该样本判步。 */
     void SetSampleRate(double hz) noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!(hz >= 20.0 && hz <= 2000.0)) return;
+        if (!(hz >= 50.0 && hz <= 2000.0)) return;
         if (std::abs(hz - sampleRate_) < 1e-6) return;
         sampleRate_ = hz;
         ConfigureFilter();
+        pendingResync_ = true;
+        consecutiveOutliers_ = 0;
     }
 
-    void Push(float x, float y, float z, std::int64_t tsNanos) noexcept {
+    /** 返回本次 Push 后的 tracking 状态。 */
+    bool Push(float x, float y, float z, std::int64_t tsNanos) noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
-        PushLocked(x, y, z, tsNanos);
+        return PushLocked(x, y, z, tsNanos);
     }
 
     [[nodiscard]] Snapshot GetSnapshot() const noexcept {
@@ -62,7 +67,7 @@ public:
         return published_;
     }
 
-    /** 写入 capacity 个点（旧→新，不足处前补 0），返回有效点数。 */
+    /** 写入 capacity 个点（旧→新，前部不足补 0），返回实际有效点数 min(capacity, available)。 */
     int CopyHistory(float* out, int capacity) const noexcept {
         if (out == nullptr || capacity <= 0) return 0;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -75,7 +80,7 @@ public:
             index %= kHistorySize;
             out[capacity - n + i] = history_[index];
         }
-        return available;
+        return n;
     }
 
 private:
@@ -88,10 +93,10 @@ private:
     static constexpr double kMinImpactMps2 = 0.6;   // 绝对门限：静止/噪声不产生步点
     static constexpr double kRearmFloorMps2 = 0.2;
     static constexpr double kBlankSec = 0.10;       // 步点后暂停重新武装，避免冲击内部次级波峰重复触发
-    static constexpr double kRefractorySec = 0.25;
-    static constexpr double kMinIntervalSec = 0.25;
+    static constexpr double kRefractorySec = 0.15;
+    static constexpr double kMinIntervalSec = 0.20;
     static constexpr double kMaxIntervalSec = 1.50;
-    static constexpr double kWindowIdleSec = 8.0;
+    static constexpr double kMaxGapSec = 0.10;      // 相邻样本连续性阈值（≥50Hz 正常采样均小于此值）
     static constexpr double kDisplayTimeoutSec = 2.5;
     static constexpr int kMedianWindow = 5;
     static constexpr double kMaxDeviationRatio = 0.12;
@@ -101,7 +106,7 @@ private:
     static constexpr double kMaxSlewDownSpmPerSec = 40.0;
     static constexpr double kMinDisplaySpm = 90.0;
     static constexpr double kMaxDisplaySpm = 260.0;
-    static constexpr int kMinSteps = 4;
+    static constexpr int kMinValidIntervals = 3;
     static constexpr double kSettleSec = 2.0;
     static constexpr double kAccuracyBandSpm = 3.0;
     static constexpr std::int64_t kNanosPerSec = 1000000000LL;
@@ -134,6 +139,12 @@ private:
             return y;
         }
 
+        /** 将状态置为恒定输入 x 的稳态；带通满足 b0+b1+b2=0，故稳态输出为 0。 */
+        void Prime(double x) noexcept {
+            z1 = -b0 * x;
+            z2 = -(b0 + b1) * x;
+        }
+
         void Reset() noexcept { z1 = 0.0; z2 = 0.0; }
     };
 
@@ -154,22 +165,25 @@ private:
         prevTsNs_ = 0;
         lastPushNs_ = 0;
         lastStepNs_ = 0;
-        lastHistoryNs_ = 0;
+        lastValidStepNs_ = 0;
         trackingStartNs_ = 0;
         steps_ = 0;
-        statSteps_ = 0;
-        intervalCount_ = 0;
+        validIntervalCount_ = 0;
         consecutiveOutliers_ = 0;
+        outlierIntervals_.fill(0.0);
         smoothedSpm_ = 0.0;
         displaySpm_ = 0.0;
         hasDisplay_ = false;
         hasCadence_ = false;
         tracking_ = false;
+        trackingQualified_ = false;
+        pendingResync_ = false;
         activeSec_ = 0.0;
         accuracySec_ = 0.0;
         cadenceIntegral_ = 0.0;
         inTargetSec_ = 0.0;
         maxSpm_ = 0.0;
+        historyAccumNs_ = 0;
         historyHead_ = 0;
         historyCount_ = 0;
         history_.fill(0.0f);
@@ -177,41 +191,101 @@ private:
         published_.targetSpm = targetSpm_;
     }
 
-    void PushLocked(float x, float y, float z, std::int64_t tsNanos) noexcept {
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || tsNanos <= 0) return;
+    void PrimeLocked(double magnitude, std::int64_t tsNanos) noexcept {
+        filterStage1_.Prime(magnitude);
+        filterStage2_.Prime(0.0);
+        rawEnvelope_ = 0.0;
+        prevAbs_ = 0.0;
+        prevThreshold_ = kMinImpactMps2;
+        prevTsNs_ = tsNanos;
+        blankUntilNs_ = 0;
+        armed_ = true;
+    }
+
+    void ClearEpisodeLocked() noexcept {
+        intervals_.fill(0.0);
+        validIntervalCount_ = 0;
+        consecutiveOutliers_ = 0;
+        outlierIntervals_.fill(0.0);
+        smoothedSpm_ = 0.0;
+        displaySpm_ = 0.0;
+        hasDisplay_ = false;
+        hasCadence_ = false;
+        tracking_ = false;
+        trackingQualified_ = false;
+        trackingStartNs_ = 0;
+        lastValidStepNs_ = 0;
+    }
+
+    void ExpireIfTimedOut(std::int64_t nowNs) noexcept {
+        if (lastValidStepNs_ > 0 &&
+            static_cast<double>(nowNs - lastValidStepNs_) > kDisplayTimeoutSec * kNanosPerSec) {
+            ClearEpisodeLocked();
+        }
+    }
+
+    bool PushLocked(float x, float y, float z, std::int64_t tsNanos) noexcept {
+        if (tsNanos <= 0) return tracking_;
+        const bool finite = std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+
         if (lastPushNs_ == 0) {
             lastPushNs_ = tsNanos;
-            prevTsNs_ = tsNanos;
-            lastHistoryNs_ = tsNanos;
-            return;
+            if (finite) {
+                const double magnitude = std::sqrt(static_cast<double>(x) * x +
+                                                   static_cast<double>(y) * y +
+                                                   static_cast<double>(z) * z);
+                PrimeLocked(magnitude, tsNanos);
+                pendingResync_ = false;
+                consecutiveOutliers_ = 0;
+            } else {
+                pendingResync_ = true;
+            }
+            UpdateTracking(tsNanos);
+            Publish();
+            return tracking_;
         }
-        if (tsNanos <= lastPushNs_) return;
+        if (tsNanos <= lastPushNs_) return tracking_;
 
-        const double dt = static_cast<double>(tsNanos - lastPushNs_) * 1e-9;
+        const std::int64_t dtNs = tsNanos - lastPushNs_;
+        const double dt = static_cast<double>(dtNs) * 1e-9;
+        const bool gap = dt > kMaxGapSec;
         lastPushNs_ = tsNanos;
 
-        if (tracking_ && lastStepNs_ > 0 &&
-            static_cast<double>(tsNanos - lastStepNs_) <= kMaxIntervalSec * kNanosPerSec) {
-            activeSec_ += dt;
-            cadenceIntegral_ += smoothedSpm_ * dt;
-            // 起步 2s 内估计器仍在收敛，不计入跟拍率（分子分母同时排除）
-            if (static_cast<double>(tsNanos - trackingStartNs_) > kSettleSec * kNanosPerSec) {
-                accuracySec_ += dt;
-                if (std::abs(displaySpm_ - targetSpm_) <= kAccuracyBandSpm) inTargetSec_ += dt;
-            }
-        }
+        ExpireIfTimedOut(tsNanos);
 
-        if (intervalCount_ > 0 && lastStepNs_ > 0 &&
-            static_cast<double>(tsNanos - lastStepNs_) > kWindowIdleSec * kNanosPerSec) {
-            intervalCount_ = 0;
+        if (!finite) {
+            pendingResync_ = true;
             consecutiveOutliers_ = 0;
-            hasCadence_ = false;
-            smoothedSpm_ = 0.0;
+            UpdateTracking(tsNanos);
+            Publish();
+            return tracking_;
         }
 
         const double magnitude = std::sqrt(static_cast<double>(x) * x +
                                            static_cast<double>(y) * y +
                                            static_cast<double>(z) * z);
+
+        if (gap || pendingResync_) {
+            PrimeLocked(magnitude, tsNanos);
+            pendingResync_ = false;
+            consecutiveOutliers_ = 0;
+            UpdateTracking(tsNanos);
+            Publish();
+            return tracking_;
+        }
+
+        if (tracking_ && lastValidStepNs_ > 0 &&
+            static_cast<double>(tsNanos - lastValidStepNs_) <= kMaxIntervalSec * kNanosPerSec) {
+            activeSec_ += dt;
+            cadenceIntegral_ += smoothedSpm_ * dt;
+            // 起步 2s 内估计器仍在收敛，不计入跟拍率（分子分母同时排除）
+            if (trackingStartNs_ > 0 &&
+                static_cast<double>(tsNanos - trackingStartNs_) > kSettleSec * kNanosPerSec) {
+                accuracySec_ += dt;
+                if (std::abs(displaySpm_ - targetSpm_) <= kAccuracyBandSpm) inTargetSec_ += dt;
+            }
+        }
+
         const double filtered = filterStage2_.Process(filterStage1_.Process(magnitude));
         const double rectified = std::abs(filtered);
 
@@ -220,16 +294,16 @@ private:
         const double threshold = std::max(kRiseRatio * rawEnvelope_, kMinImpactMps2);
         const double rearm = std::max(kRearmRatio * rawEnvelope_, kRearmFloorMps2);
 
-        bool stepped = false;
         if (armed_ && prevAbs_ < prevThreshold_ && rectified >= threshold) {
             const double span = rectified - prevAbs_;
             double fraction = span > 1e-9 ? (threshold - prevAbs_) / span : 1.0;
             fraction = std::clamp(fraction, 0.0, 1.0);
             const auto stepNs = prevTsNs_ +
                                 static_cast<std::int64_t>(fraction * static_cast<double>(tsNanos - prevTsNs_));
-            stepped = OnStep(stepNs);
-            armed_ = false;
-            blankUntilNs_ = stepNs + static_cast<std::int64_t>(kBlankSec * kNanosPerSec);
+            if (OnStep(stepNs)) {
+                armed_ = false;
+                blankUntilNs_ = stepNs + static_cast<std::int64_t>(kBlankSec * kNanosPerSec);
+            }
         } else if (tsNanos >= blankUntilNs_ && rectified <= rearm) {
             armed_ = true;
         }
@@ -250,62 +324,88 @@ private:
                 displaySpm_ = std::clamp(displaySpm_ + diff, kMinDisplaySpm, kMaxDisplaySpm);
             }
         }
-        if (stepped && tracking_) ++statSteps_;
-        UpdateHistory(tsNanos);
+        UpdateHistory(dtNs);
         Publish();
+        return tracking_;
     }
 
     bool OnStep(std::int64_t stepNs) noexcept {
         if (lastStepNs_ == 0) {
             lastStepNs_ = stepNs;
-            steps_ = 1;
+            ++steps_;
             return true;
         }
         const double dt = static_cast<double>(stepNs - lastStepNs_) * 1e-9;
         if (dt < kRefractorySec) return false;
 
         ++steps_;
-        if (dt >= kMinIntervalSec && dt <= kMaxIntervalSec) {
-            AddInterval(dt);
-        }
         lastStepNs_ = stepNs;
+        if (dt > kMaxIntervalSec) {
+            ClearEpisodeLocked();
+            return true;
+        }
+        if (dt >= kMinIntervalSec) {
+            lastValidStepNs_ = stepNs;
+            AddInterval(dt);
+        } else {
+            consecutiveOutliers_ = 0;
+            ExpireIfTimedOut(stepNs);
+        }
         return true;
     }
 
     void AddInterval(double dt) noexcept {
+        const double candidate = 60.0 / dt;
         if (hasCadence_ && smoothedSpm_ > 1.0) {
-            const double candidate = 60.0 / dt;
             if (std::abs(candidate - smoothedSpm_) > kMaxDeviationRatio * smoothedSpm_) {
-                if (++consecutiveOutliers_ >= kMaxOutliersBeforeReset) {
-                    // 连续拒绝视为真的换挡：以最后一个间隔重新起步，显示值由变化率限制平滑跟随
-                    intervalCount_ = 0;
-                    intervals_[intervalCount_++] = dt;
-                    smoothedSpm_ = candidate;
+                if (consecutiveOutliers_ < kMaxOutliersBeforeReset) {
+                    outlierIntervals_[consecutiveOutliers_] = dt;
+                }
+                ++consecutiveOutliers_;
+                if (consecutiveOutliers_ >= kMaxOutliersBeforeReset) {
+                    const double medianDt = MedianOf(outlierIntervals_, kMaxOutliersBeforeReset);
+                    const bool wasTracking = tracking_;
+                    intervals_.fill(0.0);
+                    intervals_[0] = medianDt;
+                    validIntervalCount_ = 1;
+                    smoothedSpm_ = 60.0 / medianDt;
+                    hasCadence_ = true;
                     consecutiveOutliers_ = 0;
+                    outlierIntervals_.fill(0.0);
+                    trackingQualified_ = wasTracking;
                 }
                 return;
             }
         }
         consecutiveOutliers_ = 0;
+        outlierIntervals_.fill(0.0);
 
-        if (intervalCount_ == kMedianWindow) {
+        if (validIntervalCount_ == kMedianWindow) {
             for (int i = 1; i < kMedianWindow; ++i) intervals_[i - 1] = intervals_[i];
             intervals_[kMedianWindow - 1] = dt;
         } else {
-            intervals_[intervalCount_++] = dt;
+            intervals_[validIntervalCount_++] = dt;
         }
 
         const double raw = 60.0 / MedianInterval();
-        smoothedSpm_ = hasCadence_ ? smoothedSpm_ + kSmoothingAlpha * (raw - smoothedSpm_) : raw;
-        hasCadence_ = true;
+        if (hasCadence_) {
+            smoothedSpm_ += kSmoothingAlpha * (raw - smoothedSpm_);
+        } else {
+            smoothedSpm_ = raw;
+        }
+        if (validIntervalCount_ >= kMinValidIntervals) {
+            hasCadence_ = true;
+            trackingQualified_ = true;
+        }
     }
 
-    [[nodiscard]] double MedianInterval() const noexcept {
-        if (intervalCount_ == 0) return 0.0;
-        std::array<double, kMedianWindow> sorted{};
-        const int n = intervalCount_;
-        for (int i = 0; i < n; ++i) sorted[i] = intervals_[i];
-        for (int i = 1; i < n; ++i) {
+    template <std::size_t N>
+    static double MedianOf(const std::array<double, N>& values, int n) noexcept {
+        if (n <= 0) return 0.0;
+        const int count = std::min(n, static_cast<int>(N));
+        std::array<double, N> sorted{};
+        for (int i = 0; i < count; ++i) sorted[i] = values[i];
+        for (int i = 1; i < count; ++i) {
             const double value = sorted[i];
             int j = i - 1;
             while (j >= 0 && sorted[j] > value) {
@@ -314,36 +414,43 @@ private:
             }
             sorted[j + 1] = value;
         }
-        return (n % 2 == 1) ? sorted[n / 2] : 0.5 * (sorted[n / 2 - 1] + sorted[n / 2]);
+        return (count % 2 == 1) ? sorted[count / 2] : 0.5 * (sorted[count / 2 - 1] + sorted[count / 2]);
+    }
+
+    [[nodiscard]] double MedianInterval() const noexcept {
+        return MedianOf(intervals_, validIntervalCount_);
     }
 
     void UpdateTracking(std::int64_t nowNs) noexcept {
         const bool wasTracking = tracking_;
-        tracking_ = hasCadence_ && intervalCount_ > 0 && steps_ >= kMinSteps && lastStepNs_ > 0 &&
-                    static_cast<double>(nowNs - lastStepNs_) <= kDisplayTimeoutSec * kNanosPerSec;
+        const bool fresh = lastValidStepNs_ > 0 &&
+                           static_cast<double>(nowNs - lastValidStepNs_) <= kDisplayTimeoutSec * kNanosPerSec;
+        tracking_ = trackingQualified_ && hasCadence_ && validIntervalCount_ > 0 && fresh;
         if (tracking_ && !wasTracking) trackingStartNs_ = nowNs;
-        if (tracking_ && static_cast<double>(nowNs - trackingStartNs_) > kSettleSec * kNanosPerSec) {
+        if (tracking_ && trackingStartNs_ > 0 &&
+            static_cast<double>(nowNs - trackingStartNs_) > kSettleSec * kNanosPerSec) {
             maxSpm_ = std::max(maxSpm_, smoothedSpm_);
         }
     }
 
-    void UpdateHistory(std::int64_t nowNs) noexcept {
-        if (lastHistoryNs_ == 0) lastHistoryNs_ = nowNs;
-        while (nowNs - lastHistoryNs_ >= kNanosPerSec) {
-            history_[historyHead_] = tracking_ ? static_cast<float>(smoothedSpm_) : 0.0f;
-            historyHead_ = (historyHead_ + 1) % kHistorySize;
-            if (historyCount_ < kHistorySize) ++historyCount_;
-            lastHistoryNs_ += kNanosPerSec;
-        }
+    void UpdateHistory(std::int64_t dtNs) noexcept {
+        historyAccumNs_ += dtNs;
+        if (historyAccumNs_ < kNanosPerSec) return;
+        historyAccumNs_ -= kNanosPerSec;
+        history_[historyHead_] = tracking_ ? static_cast<float>(smoothedSpm_) : 0.0f;
+        historyHead_ = (historyHead_ + 1) % kHistorySize;
+        if (historyCount_ < kHistorySize) ++historyCount_;
     }
 
     void Publish() noexcept {
+        const bool accuracyValid = accuracySec_ >= 0.5;
         published_.cadenceSpm = tracking_ ? displaySpm_ : 0.0;
         published_.avgSpm = (activeSec_ >= 0.5 && cadenceIntegral_ > 0.0)
                                     ? cadenceIntegral_ / activeSec_
                                     : 0.0;
         published_.maxSpm = maxSpm_;
-        published_.accuracy = accuracySec_ >= 0.5 ? std::clamp(inTargetSec_ / accuracySec_, 0.0, 1.0) : 0.0;
+        published_.accuracy = accuracyValid ? std::clamp(inTargetSec_ / accuracySec_, 0.0, 1.0) : 0.0;
+        published_.accuracyValid = accuracyValid;
         published_.activeSec = activeSec_;
         published_.targetSpm = targetSpm_;
         published_.steps = steps_;
@@ -363,15 +470,16 @@ private:
     std::int64_t blankUntilNs_ = 0;
     std::int64_t prevTsNs_ = 0;
     std::int64_t lastPushNs_ = 0;
+    bool pendingResync_ = false;
 
     std::int64_t lastStepNs_ = 0;
-    std::int64_t lastHistoryNs_ = 0;
+    std::int64_t lastValidStepNs_ = 0;
     std::int64_t trackingStartNs_ = 0;
     long long steps_ = 0;
-    long long statSteps_ = 0;
 
     std::array<double, kMedianWindow> intervals_{};
-    int intervalCount_ = 0;
+    int validIntervalCount_ = 0;
+    std::array<double, kMaxOutliersBeforeReset> outlierIntervals_{};
     int consecutiveOutliers_ = 0;
 
     double smoothedSpm_ = 0.0;
@@ -379,6 +487,7 @@ private:
     bool hasDisplay_ = false;
     bool hasCadence_ = false;
     bool tracking_ = false;
+    bool trackingQualified_ = false;
 
     double activeSec_ = 0.0;
     double accuracySec_ = 0.0;
@@ -389,6 +498,7 @@ private:
     std::array<float, kHistorySize> history_{};
     int historyHead_ = 0;
     int historyCount_ = 0;
+    std::int64_t historyAccumNs_ = 0;
 
     Snapshot published_{};
     mutable std::mutex mutex_;
