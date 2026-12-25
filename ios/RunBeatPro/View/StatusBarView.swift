@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 状态栏
 struct StatusBarView: View {
     @Environment(AppState.self) private var state
     let onOpenSettings: () -> Void
@@ -36,7 +35,7 @@ struct StatusBarView: View {
         }
     }
 
-    // MARK: - Status Text
+    // MARK: -
 
     private var statusText: String {
         if !state.isRunning {
@@ -48,11 +47,10 @@ struct StatusBarView: View {
         }
     }
 
-    // MARK: - Lock Button
+    // MARK: -
 
     private var lockButton: some View {
         ZStack {
-            // 解锁进度环
             if isUnlocking {
                 Circle()
                     .stroke(Color.controlBg, lineWidth: 3)
@@ -77,7 +75,6 @@ struct StatusBarView: View {
                     if state.isLocked {
                         startUnlock()
                     } else {
-                        // 短按锁定
                         state.isLocked = true
                         HapticManager.lockFeedback()
                     }
@@ -90,7 +87,7 @@ struct StatusBarView: View {
         )
     }
 
-    // MARK: - Unlock Logic
+    // MARK: -
 
     private func startUnlock() {
         guard !isUnlocking else { return }
@@ -120,7 +117,7 @@ struct StatusBarView: View {
         unlockProgress = 0.0
     }
 
-    // MARK: - Localization Helper
+    // MARK: -
 
     private func localized(_ key: String) -> String {
         let table = "Localizable"

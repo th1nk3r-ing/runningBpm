@@ -7,7 +7,6 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString * const RunBeatAudioInterruptionRequiresPauseNotification;
 FOUNDATION_EXPORT NSString * const RunBeatAudioStateChangedNotification;
 
-/// Obj-C 桥接层 — 封装 C++ AudioEngine，供 Swift 调用
 @interface AudioEngineBridge : NSObject
 
 + (instancetype)shared;
@@ -27,11 +26,12 @@ FOUNDATION_EXPORT NSString * const RunBeatAudioStateChangedNotification;
 
 - (void)setBpm:(double)bpm;
 - (void)setTickVolume:(double)vol;     // [0.0, 1.0]
-- (void)setChimeVolume:(double)vol;
+- (void)setChimeVolume:(double)vol;    // PLANNED（整点报时）：Swift 层暂未接线
 - (void)setAccentMode:(NSInteger)mode;  // 0=全部重音 1=全部轻音 2=每 2 拍重音 3=每 4 拍重音
 - (void)setOutputGain:(double)gain;    // x1 / x2 / x3
 
 - (BOOL)loadTickHiWithFileURL:(NSURL *)hiURL tickLo:(NSURL *)loURL;
+// PLANNED（整点报时）：Swift 层暂未接线，接口保留。
 - (BOOL)loadChimeWithFileURL:(NSURL *)chimeURL;
 
 // PLANNED（整点报时）：Swift 层暂未接线，接口保留。

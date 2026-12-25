@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 左侧设置抽屉
 struct SettingsDrawer: View {
     @Binding var isPresented: Bool
     @Environment(AppState.self) private var state
@@ -41,7 +40,7 @@ struct SettingsDrawer: View {
         }
     }
 
-    // MARK: - 面板
+    // MARK: -
 
     private var panel: some View {
         VStack(spacing: 0) {
@@ -99,7 +98,7 @@ struct SettingsDrawer: View {
         .sheet(isPresented: $showAccentSheet) { AccentPickerSheet() }
     }
 
-    // MARK: - 行
+    // MARK: -
 
     private var languageRow: some View {
         Button {
@@ -208,7 +207,7 @@ struct SettingsDrawer: View {
             .foregroundColor(state.accentColor)
     }
 
-    // MARK: - 关闭手势
+    // MARK: -
 
     private func closeDrag(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 15)

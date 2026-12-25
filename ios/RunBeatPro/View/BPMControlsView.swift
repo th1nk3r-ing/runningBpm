@@ -1,10 +1,8 @@
 import SwiftUI
 
-/// BPM 调节按钮 [-5] [-1] [+1] [+5]
 struct BPMControlsView: View {
     @Environment(AppState.self) private var state
 
-    /// 长按连续调节定时器
     @State private var holdTimer: Timer?
 
     var body: some View {
@@ -43,7 +41,7 @@ struct BPMControlsView: View {
         )
     }
 
-    // MARK: - 长按连续调节
+    // MARK: -
 
     private func startHold(delta: Int) {
         holdTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in

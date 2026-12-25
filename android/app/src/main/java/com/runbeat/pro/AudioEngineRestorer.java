@@ -5,7 +5,7 @@ import android.media.AudioManager;
 
 import com.runbeat.audio.AudioEngine;
 
-/** Shared native-engine restoration and sound-pack configuration for Activity and Service. */
+/** Activity 与 Service 共用的引擎恢复与音色配置。 */
 final class AudioEngineRestorer {
 
     static final String[][] SOUND_PACKS = {
@@ -45,7 +45,6 @@ final class AudioEngineRestorer {
                 SOUND_PACKS[timbreIndex][1]);
     }
 
-    /** Bring the native engine to the requested running/paused state. */
     static boolean restorePlaybackState(double bpm, boolean paused) {
         int state = AudioEngine.nativeGetState();
         if (state == 0) {

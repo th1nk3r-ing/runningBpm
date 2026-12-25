@@ -34,23 +34,16 @@ public class PreferencesManager {
         prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
     }
 
-    /**
-     * 读取 BPM。优先读取新版 long bits 键；若不存在则从旧版 float 键迁移（一次性）。
-     */
     public double getBpm() {
         if (prefs.contains(KEY_BPM_BITS)) {
             return Double.longBitsToDouble(
                     prefs.getLong(KEY_BPM_BITS, Double.doubleToRawLongBits(DEFAULT_BPM)));
         }
-        // 旧版迁移：读取旧 float 值并立即写入新格式
         double legacy = prefs.getFloat(KEY_BPM_LEGACY, (float) DEFAULT_BPM);
-        setBpm(legacy); // 写入新键，下次直接读新键
+        setBpm(legacy);
         return legacy;
     }
 
-    /**
-     * 存储 BPM（以 Double.doubleToRawLongBits 存为 long，保留完整双精度精度）。
-     */
     public void setBpm(double bpm) {
         prefs.edit()
                 .putLong(KEY_BPM_BITS, Double.doubleToRawLongBits(bpm))

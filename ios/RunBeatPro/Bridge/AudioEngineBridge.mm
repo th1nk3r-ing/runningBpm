@@ -21,14 +21,13 @@ static AudioEngine gEngine;
 
 static constexpr UInt32 kOutputBus = 0;
 
-// 已载样本与负载时采样率追踪。ARC 不允许非平凡 C++ 对象作 ivar，故与 gEngine
-// 一样放文件作用域；硬件采样率变化时据此重采样/重新生成（节拍由 Clock 保持）。
+// ARC 不允许非平凡 C++ 对象作 ivar，故放文件作用域；硬件采样率变化时据此重采样/重生成样本（节拍由 Clock 保持）。
 static std::vector<float> gTickHiSamples;
 static std::vector<float> gTickLoSamples;
 static std::vector<float> gChimeSamples;
 static bool gHaveChimeSamples = false;
 static int gSamplesLoadedSampleRate = 0;
-static bool gUseAssetSamples = false;  // false = 仅生成式 fallback tick
+static bool gUseAssetSamples = false;
 
 @interface AudioUnitDriver : NSObject
 - (instancetype)init;
@@ -51,7 +50,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     AudioUnitDriver *_driver;
     int _sampleRate;
 
-    // 播放意图 + 可见状态镜像（Swift 侧 isRunning/isPaused）
     PlaybackIntent _playbackIntent;
     BOOL _isRunning;
     BOOL _isPaused;
@@ -89,7 +87,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     return self;
 }
 
-/// 幂等初始化：只执行一次，重复调用直接返回（避免覆盖持久化设置）。
 - (void)initializeEngine {
     [self _syncState:^() {
         if (self->_initializeEngineCalled) return;
@@ -101,7 +98,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
         gEngine.SetOutputGain(beat::kDefaultOutputGain);
         gEngine.SetAccentMode(0);
 
-        // fallback 木鱼采样（WAV 加载失败时使用；WAV 成功加载后覆盖）
         [self _regenerateFallbackTicksAtSampleRate:self->_sampleRate];
 
         // 创建 AudioUnit 驱动（只 Open，等待 Start 才启动音频）
@@ -179,7 +175,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     BOOL ok = [self _syncStateReturning:^BOOL() {
         self->_playbackIntent = PlaybackIntentRunning;
         gEngine.Resume();
-        // 重试链路会先 gEngine.Resume() 再启 driver；成功即回到 Running/未暂停。
         return [self _attemptStreamRestartLockedWithNotify:NO];
     }];
     if (ok) ::beat::log::Get(kBridgeLogTag)->info("resume");
@@ -269,7 +264,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
             return NO;
         }
     } else {
-        // Paused/Idle：保持 driver 不出声（与“先 stop 再按意图决定是否启动”一致）
         [self->_driver stop];
     }
 
@@ -309,7 +303,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
         if (retryGeneration != self->_rebuildRetryGeneration) return;
         self->_rebuildRetryScheduled = NO;
         if (self->_needsStreamRebuild && self->_playbackIntent == PlaybackIntentRunning) {
-            // 内部重试路径：成功后的可见状态变化必须通知 Swift。
             [self _attemptStreamRestartLockedWithNotify:YES];
         }
     });
@@ -347,8 +340,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     gEngine.SetTickVolume(vol);
 }
 
-// iOS 侧 chime API（loadChimeWithFileURL/triggerChime）是 PLANNED 功能
-// （整点报时），Swift 层暂无调用，接口保留。
 - (void)setChimeVolume:(double)vol {
     gEngine.SetChimeVolume(vol);
 }
@@ -406,7 +397,7 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     return ok;
 }
 
-/// 从 bundle URL 加载 WAV 并重采样至引擎采样率（须在 _stateQueue 上调用）
+/// 须在 _stateQueue 上调用
 - (BOOL)_loadWavFromURL:(NSURL *)url into:(std::vector<float> *)outSamples {
     if (!url) return NO;
 
@@ -440,7 +431,7 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     return [self _syncStateReturning:^BOOL() { return _isPaused; }];
 }
 
-// 采样率同步（须在 _stateQueue 上调用）：同时按新率重载已载样本。
+// 须在 _stateQueue 上调用
 - (void)setSampleRateInternal:(int)sr {
     if (sr == self->_sampleRate) return;
     self->_sampleRate = sr;
@@ -558,7 +549,7 @@ static OSStatus RenderCallback(
         return NO;
     }
 
-    // Stream Format: Float32, mono, 48kHz（请求值，实际率由 sampleRate getter 回读）
+    // asbd 为请求值；实际采样率须由 sampleRate getter 回读
     AudioStreamBasicDescription asbd;
     memset(&asbd, 0, sizeof(asbd));
     asbd.mSampleRate       = beat::kDefaultSampleRate;

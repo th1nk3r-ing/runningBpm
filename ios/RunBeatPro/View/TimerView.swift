@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 计时器显示 + 重置按钮
 struct TimerView: View {
     @Environment(AppState.self) private var state
 
@@ -10,13 +9,11 @@ struct TimerView: View {
             Spacer()
                 .frame(width: 44)
 
-            // 计时器
             Text(state.timerDisplay)
                 .font(.system(size: 22, design: .monospaced))
                 .foregroundColor(.textTimer)
                 .frame(maxWidth: .infinity)
 
-            // 重置按钮
             if state.isRunning {
                 Button {
                     state.restart()

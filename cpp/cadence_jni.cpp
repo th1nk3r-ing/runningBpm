@@ -13,7 +13,7 @@ cadence::CadenceDetector gDetector;
 // 5 steps, 6 target, 7 tracking, 8 envelope, 9 accuracyValid
 constexpr int kSnapshotFields = 10;
 
-} // namespace
+}
 
 extern "C" {
 
@@ -71,4 +71,4 @@ JNIEXPORT jint JNICALL Java_com_runbeat_audio_CadenceNative_historyRaw(
     return valid;
 }
 
-} // extern "C"
+}

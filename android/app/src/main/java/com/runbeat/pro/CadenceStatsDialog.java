@@ -19,7 +19,6 @@ import com.runbeat.audio.CadenceNative;
 
 import java.util.Locale;
 
-/** 步频统计面板 — 底部抽屉式只读弹窗。 */
 final class CadenceStatsDialog {
 
     private CadenceStatsDialog() {}

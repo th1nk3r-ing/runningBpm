@@ -6,12 +6,7 @@
 #include <cstdint>
 #include <mutex>
 
-/**
- * 步频检测 — 幅值 → 4 阶带通 → 快包络 → 动态阈值迟滞 → 间隔中位数 → SPM。
- * 输入为原始三轴加速度（m/s²）与单调时间戳（ns）。
- * 线程模型：传感器线程 Push，UI 线程读取快照；全部状态由内部互斥量保护，
- * 不进入音频回调线程。
- */
+/** 输入原始三轴加速度(m/s²)与单调递增时间戳(ns)；传感器线程 Push，UI 线程读快照，内部互斥量保护，不进入音频回调线程。 */
 namespace cadence {
 
 struct Snapshot {
@@ -23,7 +18,7 @@ struct Snapshot {
     double targetSpm = 180.0;
     long long steps = 0;
     bool tracking = false;
-    double envelope = 0.0;      // 当前包络，仅供真机标定日志
+    double envelope = 0.0;      // 仅供真机标定日志
     bool accuracyValid = false; // accuracySec_ >= 0.5 且 accuracy 可显示
 };
 
@@ -504,4 +499,4 @@ private:
     mutable std::mutex mutex_;
 };
 
-} // namespace cadence
+}

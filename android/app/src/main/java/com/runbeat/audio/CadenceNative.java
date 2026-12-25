@@ -2,11 +2,7 @@ package com.runbeat.audio;
 
 import java.util.Arrays;
 
-/**
- * 步频检测 JNI 桥接 — native 实现在 cpp/cadence_jni.cpp。
- * 与 {@link AudioEngine} 相同：库未加载时公开方法安全降级（snapshot 返回全 0，
- * history 清零输出并返回 0，push 返回 false）。
- */
+/** JNI 桥接 — native 实现在 cpp/cadence_jni.cpp；库未加载时公开方法安全降级（no-op/全 0/false），不抛异常。 */
 public final class CadenceNative {
 
     private static final String TAG = "CadenceNative";
@@ -58,7 +54,6 @@ public final class CadenceNative {
         return libraryLoaded && pushRaw(x, y, z, tsNanos);
     }
 
-    /** 返回 10 个快照字段，索引 0..9；库未加载时返回全 0。 */
     public static double[] snapshot() {
         return libraryLoaded ? snapshotRaw() : new double[SNAPSHOT_FIELDS];
     }

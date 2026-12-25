@@ -1,6 +1,6 @@
 #pragma once
 
-/** 双路混音（tick + chime → mono）— test-only，生产在 OnAudioCallback 内联混音。 */
+/** test-only，生产在 OnAudioCallback 内联混音。 */
 struct Mixer {
     static void Process(const float* tickBuf, const float* chimeBuf,
                         float* out, int numFrames,

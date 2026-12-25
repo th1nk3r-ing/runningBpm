@@ -2,14 +2,11 @@ import UIKit
 import AVFoundation
 import CallKit
 
-/// App 生命周期代理 — 负责提前配置 AudioSession、区分通话中断
 class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
 
     private var audioSessionObservers: [NSObjectProtocol] = []
 
-    /// 通话观测器 — 无需 entitlement。用于区分「来电/去电」这类必须暂停的中断与
-    /// 「音乐 App 抢占」这类可继续混音的瞬态中断：mixWithOthers 下 `setActive(true)`
-    /// 对通话也可能「假成功」，从而静默丢失节拍。
+    /// 通话观测器 — 无需 entitlement。用于区分「来电/去电」这类必须暂停的中断与「音乐 App 抢占」这类可继续混音的瞬态中断。
     private let callObserver = CXCallObserver()
 
     /// 通话结束边沿检测用（响铃 / 接通 / 保持均视为进行中）。
@@ -31,7 +28,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
         configureAudioSession()
         observeAudioSessionEvents()
         callObserver.setDelegate(self, queue: .main)
-        // 初始化时同步一次当前通话状态。
         callInProgress = !callObserver.calls.isEmpty
         return true
     }
@@ -124,7 +120,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
         let active = !callObserver.calls.isEmpty
         let wasActive = callInProgress
         callInProgress = active
-        // 只在「通话结束」边沿（有 → 无）考虑恢复；`.began` 未停用过 driver 时无需处理。
+        // 仅在通话结束（有 → 无）且此前因通话停过流时兜底恢复；未停过流无需处理
         guard wasActive, !active, suspendedForCall else { return }
         // 正常情况下 `.ended + shouldResume` 会立即恢复，这里延迟一小段再检查：
         // 仅当 `.ended` 始终未到（挂起标记仍在）时才自行恢复兜底 —— 单次、幂等。
@@ -149,7 +145,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
         let bridge = AudioEngineBridge.shared()
         switch type {
         case .began:
-            // 新一轮中断：复位兜底标记。
             fallbackDidResume = false
             // 仅当节拍器确实在发声时才需要处理；停止 / 暂停态无需重激活。
             let wasAudible = bridge.isRunning && !bridge.isPaused
@@ -205,7 +200,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
-        // App 回到前台 — 刷新控制中心归属：其它音频在播时让出，无其它音频时夺回。
+        // 刷新控制中心归属：其它音频在播时让出，无其它音频时夺回
         RemoteCommandManager.shared.refreshAvailability()
     }
 }

@@ -16,7 +16,6 @@ int main() {
     auto tickLo = WavGenerator::MakeWoodTick(kSampleRate, false);
     auto wavLo = WavGenerator::Generate(tickLo, kSampleRate);
 
-    // chime：660+880Hz 双音，150ms 更长的延续
     int chimeLen = static_cast<int>(kSampleRate * 0.15f);
     std::vector<float> chime(chimeLen);
     for (int i = 0; i < chimeLen; ++i) {

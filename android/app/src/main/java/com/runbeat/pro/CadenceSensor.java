@@ -14,14 +14,11 @@ import com.runbeat.audio.Logx;
 
 import java.util.Locale;
 
-/**
- * 加速度采集壳层 — 只负责注册传感器、转发样本、按实际间隔校准采样率并汇总日志。
- * 检测算法与统计全部在 native 的 CadenceDetector 中。
- */
+/** 此类只做采集、采样率校准与日志壳层；检测与统计在 native CadenceDetector。 */
 final class CadenceSensor implements SensorEventListener {
 
     private static final String TAG = "RunBeat-Cadence";
-    private static final int SAMPLE_PERIOD_US = 5000;   // 请求 200Hz
+    private static final int SAMPLE_PERIOD_US = 5000;
     private static final double REQUESTED_HZ = 200.0;
     private static final double MIN_HZ = 50.0;
     private static final double MAX_HZ = 2000.0;
@@ -156,7 +153,6 @@ final class CadenceSensor implements SensorEventListener {
         rateSamples = 0;
     }
 
-    /** 跟踪边界即时打点；采样行在跟踪中 1s、空闲时 5s 一次。 */
     private void logSummary(long ts, boolean tracking) {
         double[] s = null;
         if (tracking != lastTracking) {
@@ -182,7 +178,6 @@ final class CadenceSensor implements SensorEventListener {
                 tracking ? 1 : 0, REQUESTED_HZ, actualHz));
     }
 
-    /** 收尾当前会话：有步数时写汇总日志，并重置 native 统计。 */
     static void finishSession() {
         final double[] s = CadenceNative.snapshot();
         if (s[CadenceNative.STEPS] > 0) {

@@ -10,13 +10,7 @@ import android.telephony.TelephonyManager;
 
 import androidx.core.content.ContextCompat;
 
-/**
- * 通话状态监听 —— 无音频焦点后，来电时自动暂停节拍器。
- *
- * API 31+ 使用 {@link TelephonyCallback}（需要运行时权限 READ_PHONE_STATE）；
- * 低版本回退到已废弃的 {@link PhoneStateListener}，不做硬性权限拦截、仅吞掉
- * {@link SecurityException} 静默降级：不监听、不崩溃。
- */
+/** 不申请音频焦点，靠监听通话状态在来电时自动暂停节拍器；权限受限时静默降级、不崩溃。 */
 final class CallStateMonitor {
 
     /** 通话状态回调（均在主线程触发）。 */
@@ -28,8 +22,8 @@ final class CallStateMonitor {
     private final Context context;
     private final Callback callback;
     private TelephonyManager telephonyManager;
-    private TelephonyCallback telephonyCallback;   // API 31+
-    private PhoneStateListener phoneStateListener; // API < 31
+    private TelephonyCallback telephonyCallback;
+    private PhoneStateListener phoneStateListener;
     private boolean registered;
 
     CallStateMonitor(Context context, Callback callback) {
@@ -37,7 +31,7 @@ final class CallStateMonitor {
         this.callback = callback;
     }
 
-    /** 注册监听；无权限或设备异常时静默返回，不抛异常。 */
+    /** 无权限或设备异常时静默返回、不抛异常。 */
     @SuppressWarnings("deprecation")
     void start() {
         if (registered) return;
@@ -72,7 +66,6 @@ final class CallStateMonitor {
         }
     }
 
-    /** 注销监听；未注册时为空操作。 */
     @SuppressWarnings("deprecation")
     void stop() {
         if (!registered) return;
@@ -99,11 +92,7 @@ final class CallStateMonitor {
         }
     }
 
-    /**
-     * API 31+ 回调实现。
-     * {@link TelephonyCallback} 本身不实现监听接口，必须显式实现 {@link TelephonyCallback.CallStateListener}
-     * 才能收到 onCallStateChanged。
-     */
+    /** TelephonyCallback 本身不实现监听接口，必须显式实现 TelephonyCallback.CallStateListener 才能收到回调。 */
     private final class CallStateCallback extends TelephonyCallback
             implements TelephonyCallback.CallStateListener {
         @Override

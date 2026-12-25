@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 主题色选择弹窗
 struct ThemePickerSheet: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss

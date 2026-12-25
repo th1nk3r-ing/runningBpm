@@ -30,7 +30,7 @@ void Set32(std::vector<uint8_t>& out, size_t offset, uint32_t value) {
 std::vector<uint8_t> MakeOddChunkWav() {
     std::vector<uint8_t> wav;
     AppendFourCC(wav, "RIFF");
-    Append32(wav, 0); // Filled below.
+    Append32(wav, 0);
     AppendFourCC(wav, "WAVE");
 
     AppendFourCC(wav, "JUNK");
@@ -64,12 +64,13 @@ std::vector<uint8_t> MakeTruncatedFormatWav() {
     wav.insert(wav.end(), 12, 0);
 
     AppendFourCC(wav, "fmt ");
+    // 声明 16 字节 fmt 载荷但仅提供 12 字节，构造截断用例。
     Append32(wav, 16);
-    wav.insert(wav.end(), 12, 0); // Only 12 of the declared 16 fmt bytes exist.
+    wav.insert(wav.end(), 12, 0);
     return wav;
 }
 
-} // namespace
+}
 
 int main() {
     WavLoader loader;

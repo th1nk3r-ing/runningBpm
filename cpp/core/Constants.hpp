@@ -29,7 +29,6 @@ constexpr double kMaxBpm = 300.0;
 constexpr int kMinSampleRate = 8000;
 constexpr int kMaxSampleRate = 384000;
 
-/** 非法/NaN 输入回落到默认值，其余夹取到 [kMinBpm, kMaxBpm]。 */
 inline double SanitizeBpm(double bpm) noexcept {
     if (!std::isfinite(bpm)) return kDefaultBpm;
     return std::clamp(bpm, kMinBpm, kMaxBpm);
@@ -39,4 +38,4 @@ inline double SanitizeBpm(double bpm) noexcept {
     return sampleRate >= kMinSampleRate && sampleRate <= kMaxSampleRate;
 }
 
-}  // namespace beat
+}

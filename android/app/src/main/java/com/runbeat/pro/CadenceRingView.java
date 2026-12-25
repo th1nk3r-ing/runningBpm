@@ -62,7 +62,7 @@ public final class CadenceRingView extends View {
         invalidate();
     }
 
-    /** 目标刻度色，与环内目标数字保持一致。 */
+    /** 目标刻度颜色；由调用方传入，通常与环内目标数字同色（暂停态数字变灰时刻度仍用此色）。 */
     public void setTargetColor(int color) {
         targetColor = color;
         invalidate();

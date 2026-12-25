@@ -38,7 +38,6 @@
     <string name="dialog_battery_msg">To ensure the metronome runs reliably in the background for long runs (4h+), it is recommended to exclude RunBeat Pro from battery optimization.</string>
     <string name="btn_go_to_settings">Settings</string>
 
-    <!-- Foreground service notification -->
     <string name="notif_channel_name">Run Metronome</string>
     <string name="notif_channel_desc">Persistent notification while running in background</string>
     <string name="notif_state_running">running</string>
@@ -46,7 +45,6 @@
     <string name="notif_state_stopped">stopped</string>
     <string name="notif_action_stop">Stop</string>
 
-    <!-- Accent Mode Names -->
     <string-array name="accent_mode_names">
         <item>All Heavy</item>
         <item>All Light</item>
@@ -56,7 +54,6 @@
         <item>Light Every 4</item>
     </string-array>
 
-    <!-- Timbre Names -->
     <string-array name="timbre_names">
         <item>Default</item>
         <item>Bass Drum</item>
@@ -65,7 +62,6 @@
         <item>Rimshot</item>
         <item>Down/Upbeat</item>
     </string-array>
-    <!-- Cadence -->
     <string name="label_spm">SPM</string>
     <string name="label_target_word">Target</string>
     <string name="label_waiting">Waiting</string>

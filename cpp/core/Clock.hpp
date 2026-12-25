@@ -5,13 +5,7 @@
 
 #include "Constants.hpp"
 
-/**
- * 倒计数式节拍时钟 — 每采样递减 framesToNextTick_，归零触发并加回
- * framesPerTick_（= sampleRate*60/BPM），等价于相位累加器；误差只在单 tick 内，
- * 不跨 tick 累积。
- *
- * BPM / sampleRate 入口统一夹取，避免 framesPerTick_ 退化成 0 或 <1。
- */
+/** 倒计数等价于相位累加器：误差只在单个 tick 内，不跨 tick 累积；合法采样率下 framesPerTick_ ≥ 1，非法采样率置 0 视为无节拍。 */
 class Clock {
 public:
     explicit Clock(int sampleRate = beat::kDefaultSampleRate) noexcept
@@ -28,7 +22,7 @@ public:
                                : 1.0;
         sampleRate_ = sr;
         UpdateFramesPerTick();
-        framesToNextTick_ = framesPerTick_ * ratio;   // 用旧比例修正，保持相位连续
+        framesToNextTick_ = framesPerTick_ * ratio;
     }
 
     /** 设置 BPM 并重置相位（初始化 / Stop 后重启）；运行中调整请用 SetBPMPreservePhase。 */
@@ -38,7 +32,6 @@ public:
         framesToNextTick_ = framesPerTick_;
     }
 
-    /** 运行中设置 BPM 并保持相位连续。 */
     void SetBPMPreservePhase(double bpm) noexcept {
         if (framesPerTick_ <= 0.0) return;            // 尚无有效采样率
         const double oldFpt = framesPerTick_;
@@ -58,7 +51,7 @@ public:
         framesToNextTick_ = framesPerTick_;
     }
 
-    /** 单步前进一帧，实时安全；返回本帧是否触发 tick。 */
+    /** 实时安全；返回本帧是否触发 tick。 */
     bool Advance() noexcept {
         if (framesPerTick_ <= 0.0) return false;   // 无有效采样率：不产生节拍
         framesToNextTick_ -= 1.0;

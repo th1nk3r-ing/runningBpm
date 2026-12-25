@@ -5,13 +5,7 @@
 #include <atomic>
 #include <array>
 
-/**
- * 复音采样播放器 — Voice Pool + Double Buffer。
- * Play() 分配空闲（或最先结束的）voice，避免新触发截断长音色；ReadOne() 累加
- * 所有活跃 voice，后级 Limiter 保护。Load() 写非活跃缓冲后翻转索引，音频线程
- * 读活跃缓冲 —— Load 与 ReadOne/Render 不得并发。
- * 线程：控制线程 Load/Play/Stop；音频线程 ReadOne/Render。
- */
+/** 线程：控制线程 Load/Stop，音频回调线程 Play/ReadOne（Render 为 test-only 封装）；Load() 写非活跃缓冲后翻转索引，与 ReadOne/Render 不得并发；Play() 优先分配空闲 voice，否则复用读位置最大者（最先结束），避免截断长音色。 */
 class SamplePlayer {
 public:
     static constexpr int kVoices = 4;
@@ -29,7 +23,6 @@ public:
         }
     }
 
-    /** 触发一次播放：分配空闲 voice；若全部繁忙，复用读位置最大者（最先结束） */
     void Play() noexcept {
         if (bufs_[activeIdx_.load(std::memory_order_seq_cst)].empty()) return;
 
@@ -69,8 +62,7 @@ public:
         return false;
     }
 
-    /** 读取一个采样并前进所有活跃 voice（实时安全），返回各 voice 采样之和。
-     *  Load() 与读取不得并发。 */
+    /** 读取一个采样并推进所有活跃 voice（实时安全），返回各 voice 采样和；Load() 与读取不得并发。 */
     float ReadOne() noexcept {
         // seq_cst load：若 Load() 已完成 seq_cst store(inactive)，此处必然读到新索引
         const auto& data = bufs_[activeIdx_.load(std::memory_order_seq_cst)];
@@ -90,7 +82,7 @@ public:
         return acc;
     }
 
-    /** 渲染 numFrames 帧到 out（带 gain）— test-only，生产内联用 ReadOne()。 */
+    /** test-only，生产内联用 ReadOne()。 */
     void Render(float* out, int numFrames, float gain) noexcept {
         for (int i = 0; i < numFrames; ++i) {
             out[i] = ReadOne() * gain;

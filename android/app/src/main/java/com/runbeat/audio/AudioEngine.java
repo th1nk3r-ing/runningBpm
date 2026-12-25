@@ -2,10 +2,7 @@ package com.runbeat.audio;
 
 import android.util.Log;
 
-/**
- * JNI 桥接 — native 实现在 cpp/aaudio_engine.cpp；*Raw 私有，包装方法先查
- * {@link #isAvailable()}，库加载失败时降级为 no-op / false 而非抛 UnsatisfiedLinkError。
- */
+/** JNI 桥接 — native 实现在 cpp/aaudio_engine.cpp；库加载失败时公开方法降级为 no-op/默认值，不抛 UnsatisfiedLinkError。 */
 public class AudioEngine {
 
     private static final String TAG = "AudioEngine";
@@ -43,7 +40,7 @@ public class AudioEngine {
         initialized = false;
     }
 
-    // ========== JNI 原始绑定（库未加载时不得直接调用） ==========
+    // 库未加载时不得直接调用 *Raw（会抛 UnsatisfiedLinkError）
 
     private static native boolean nativeInitRaw();
 
@@ -87,16 +84,12 @@ public class AudioEngine {
 
     private static native boolean nativeRebuildStreamIfNeededRaw();
 
-    // ========== 安全包装（库缺失时降级） ==========
-
     public static boolean nativeLoadWavAssets(
             android.content.res.AssetManager mgr,
             String tickHiPath, String tickLoPath, String chimePath) {
         return libraryLoaded
                 && nativeLoadWavAssetsRaw(mgr, tickHiPath, tickLoPath, chimePath);
     }
-
-    // ========== 引擎生命周期 ==========
 
     public static synchronized boolean nativeStart(double bpm) {
         if (!libraryLoaded) return false;
@@ -123,8 +116,6 @@ public class AudioEngine {
         return libraryLoaded ? nativeGetStateRaw() : 0;
     }
 
-    // ========== 运行时参数 ==========
-
     public static void nativeSetBpm(double bpm) {
         if (libraryLoaded) nativeSetBpmRaw(bpm);
     }
@@ -148,8 +139,6 @@ public class AudioEngine {
         if (libraryLoaded) nativeSetOutputGainRaw(gain);
     }
 
-    // ========== 音色切换 ==========
-
     /** 运行时替换 tick 样本；tickLoPath 为 null/空串则两路复用强拍。 */
     public static boolean nativeLoadSoundPack(
             android.content.res.AssetManager mgr,
@@ -157,14 +146,10 @@ public class AudioEngine {
         return libraryLoaded && nativeLoadSoundPackRaw(mgr, tickHiPath, tickLoPath);
     }
 
-    // ========== 事件触发 ==========
-
     /** PLANNED（整点报时）：Java 层未接线，接口保留待启用。 */
     public static void nativeTriggerChime() {
         if (libraryLoaded) nativeTriggerChimeRaw();
     }
-
-    // ========== 监控 ==========
 
     /** XRun（丢帧）累计次数；未开流或库未加载返回 -1。 */
     public static int nativeGetXRunCount() {

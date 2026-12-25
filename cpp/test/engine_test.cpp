@@ -1,11 +1,4 @@
-/**
- * AudioEngine 验收测试
- *
- * 模拟回调循环输出 10s 音频数据，写入 WAV 文件，
- * 验证节拍间隔均等。
- *
- * 编译：g++ -std=c++17 -O2 -I. -o engine_test engine_test.cpp && ./engine_test
- */
+// 编译：g++ -std=c++17 -O2 -I. -o engine_test engine_test.cpp && ./engine_test
 
 #include "../core/AudioEngine.hpp"
 #include <atomic>
@@ -16,7 +9,6 @@
 #include <thread>
 #include <vector>
 
-// ===== WAV 写入 =====
 
 struct WavHeader {
     char riff[4] = {'R', 'I', 'F', 'F'};
@@ -51,7 +43,6 @@ bool WriteWav(const std::string& path, const float* samples, size_t numSamples,
     return true;
 }
 
-// ===== 生成 tick 采样：880Hz 正弦波 × 指数衰减 =====
 
 std::vector<float> GenerateTickSample(int sampleRate, float durationSec = 0.05f) {
     int length = static_cast<int>(sampleRate * durationSec);
@@ -64,7 +55,6 @@ std::vector<float> GenerateTickSample(int sampleRate, float durationSec = 0.05f)
     return data;
 }
 
-// ===== 基于包络的 tick 检测 =====
 
 struct TickAnalysis {
     std::vector<int> tickFrames;
@@ -92,18 +82,16 @@ TickAnalysis AnalyzeTicks(const float* audio, int numFrames, int sampleRate,
         }
     }
 
-    // 从包络检测 onset：能量跳变超过动态范围
     float envMax = 0.0f;
     for (int i = 0; i < numFrames; ++i)
         if (envelope[i] > envMax) envMax = envelope[i];
-    float threshold = envMax * 0.01f;  // 1%
+    float threshold = envMax * 0.01f;
 
-    // 最小间隔 ≈ 1/4 节拍间隔（已知 BPM 时可用，但保守取 ~10ms 窗口）
+    // 保守固定最小间隔，不按已知 BPM 的 1/4 拍长收紧
     int minGap = sampleRate / 100;  // 10ms
 
     bool inOnset = false;
     for (int i = windowSize; i < numFrames; ++i) {
-        // 能量上升超过阈值
         float rise = envelope[i] - envelope[i - windowSize];
         if (rise > threshold && !inOnset) {
             if (result.tickFrames.empty() ||
@@ -136,8 +124,7 @@ TickAnalysis AnalyzeTicks(const float* audio, int numFrames, int sampleRate,
     return result;
 }
 
-// Verify the first-tick phase after sample-rate and Start requests.
-// This deterministic check does not prove thread ownership; the concurrent test needs TSan for that.
+// 确定性检查不能证明线程归属，并发测试需在 TSan 下运行
 bool TestDeferredClockUpdates() {
     constexpr float kImpulse[] = {1.0f};
     AudioEngine engine;
@@ -170,8 +157,7 @@ bool TestDeferredClockUpdates() {
     return passed;
 }
 
-// Stress control requests while a separate thread continuously renders callbacks.
-// Run this test under ThreadSanitizer to verify Clock remains callback-thread-owned.
+// 需在 TSan 下运行以验证 Clock 仍归回调线程所有
 bool TestConcurrentClockControl() {
     AudioEngine engine;
     constexpr float tickA[] = {0.2f, -0.1f, 0.05f, 0.0f};
@@ -260,7 +246,6 @@ bool TestPauseDropsPendingChime() {
     return silent;
 }
 
-// ===== 重音模式 =====
 
 struct BeatFrames {
     std::vector<std::uint64_t> frames;
@@ -313,7 +298,6 @@ bool TestAccentPattern() {
     return ok;
 }
 
-// ===== 主测试 =====
 
 int main() {
     const bool clockUpdatesOk = TestDeferredClockUpdates();
@@ -326,17 +310,14 @@ int main() {
     constexpr int kNumFrames = kSampleRate * kDurationSec;
     constexpr int kBufferSize = 256;
 
-    // 生成 tick 采样
     auto tickData = GenerateTickSample(kSampleRate);
     printf("Tick sample: %zu frames (%.1f ms)\n",
            tickData.size(), tickData.size() * 1000.0 / kSampleRate);
 
-    // 初始化引擎
     AudioEngine engine;
     engine.LoadTickSamples(tickData.data(), tickData.size());
     engine.Start(kBPM);
 
-    // 生成音频
     std::vector<float> audio(kNumFrames);
     int framesGenerated = 0;
 
@@ -348,13 +329,11 @@ int main() {
 
     engine.Stop();
 
-    // 写入 WAV
     std::string wavPath = "/tmp/runbeat_engine_test.wav";
     if (WriteWav(wavPath, audio.data(), kNumFrames, kSampleRate)) {
         printf("WAV written: %s\n", wavPath.c_str());
     }
 
-    // 分析 tick 间隔
     auto analysis = AnalyzeTicks(audio.data(), kNumFrames, kSampleRate, kBPM);
 
     printf("\n--- Tick Analysis ---\n");
@@ -373,7 +352,6 @@ int main() {
         printf("  tick %d: frame %d (%.3fs)\n", i + 1, analysis.tickFrames[i], sec);
     }
 
-    // 验收条件
     int tickDiff = std::abs(analysis.totalTicks - analysis.expectedTicks);
     bool countOk = tickDiff <= 1;
     bool jitterOk = analysis.maxJitter < 2.0;

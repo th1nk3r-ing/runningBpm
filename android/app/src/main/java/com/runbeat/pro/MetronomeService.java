@@ -27,7 +27,7 @@ import com.runbeat.audio.Logx;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/** 前台服务：常驻通知（targetSdk 34）+ 4h WakeLock + 通过 onStartCommand extras 更新通知。 */
+/** 前台服务（targetSdk 34）：常驻通知 + 4h WakeLock。 */
 public class MetronomeService extends Service {
 
     private static volatile MetronomeService instance;
@@ -133,7 +133,6 @@ public class MetronomeService extends Service {
     private CallStateMonitor callStateMonitor;
     private CadenceSensor cadenceSensor;
 
-    // ===== 耳机拔出监听 =====
     // 不申请音频焦点：节拍器要与音乐/播客共存；中断由 BECOMING_NOISY + 通话监听覆盖
     private boolean noisyReceiverRegistered;
 
@@ -255,7 +254,7 @@ public class MetronomeService extends Service {
         super.onTaskRemoved(rootIntent);
     }
 
-    /** 通知栏「停止」：结束播放、释放引擎并清除可恢复运行态；须在主线程调用。 */
+    /** 须在主线程调用；清除可恢复运行态（区别于系统回收）。 */
     private void handleStopRequest() {
         Logx.i(TAG, "stop requested");
         finishCadenceSessionNow();
@@ -323,7 +322,6 @@ public class MetronomeService extends Service {
         if (mgr != null) mgr.notify(NOTIFICATION_ID, buildNotification());
     }
 
-    // ===== 通知 =====
 
     private void createNotificationChannel() {
         NotificationChannel channel = new NotificationChannel(
@@ -369,9 +367,8 @@ public class MetronomeService extends Service {
         return builder.build();
     }
 
-    // ===== 通话状态监听（来电自动暂停的唯一持有者）=====
 
-    /** 创建并注册通话监听；权限未授予时 CallStateMonitor 内部静默降级。 */
+    /** 权限未授予时由 CallStateMonitor 内部静默降级。 */
     private void startCallMonitoring() {
         if (callStateMonitor == null) {
             callStateMonitor = new CallStateMonitor(this, new CallStateMonitor.Callback() {
@@ -430,7 +427,6 @@ public class MetronomeService extends Service {
         }
     }
 
-    // ===== WakeLock =====
 
     private void acquireWakeLock() {
         if (wakeLock != null && wakeLock.isHeld()) return;
@@ -458,9 +454,7 @@ public class MetronomeService extends Service {
         }
     }
 
-    // ===== 耳机拔出 =====
 
-    /** WakeLock 与耳机拔出监听跟随运行态。 */
     private void syncPlaybackGuards() {
         syncWakeLock();
         if (currentRunning && !currentPaused) {

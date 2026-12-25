@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 重音模式选择弹窗
 struct AccentPickerSheet: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss

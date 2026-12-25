@@ -1,7 +1,7 @@
 import SwiftUI
 import Combine
 
-/// 全局应用状态 — 所有 UI 组件单向依赖此模型
+/// 所有 UI 组件单向依赖此模型
 @Observable
 final class AppState {
 
@@ -35,7 +35,6 @@ final class AppState {
     var isRunning: Bool = false
     var isPaused: Bool = false
 
-    /// Running 且未暂停
     var isRunningNotPaused: Bool { isRunning && !isPaused }
 
     // MARK: - Timer
@@ -144,11 +143,11 @@ final class AppState {
     }
 
     static let ACCENT_COLORS: [Color] = [
-        Color(red: 1.0, green: 0.42, blue: 0.21),     // 橙焰 #FF6B35
-        Color(red: 0.0, green: 0.74, blue: 0.83),      // 青电 #00BCD4
-        Color(red: 0.61, green: 0.15, blue: 0.69),     // 紫脉 #9C27B0
-        Color(red: 0.30, green: 0.69, blue: 0.31),     // 绿野 #4CAF50
-        Color(red: 0.88, green: 0.88, blue: 0.88),     // 白月 #E0E0E0
+        Color(red: 1.0, green: 0.42, blue: 0.21),     // #FF6B35
+        Color(red: 0.0, green: 0.74, blue: 0.83),      // #00BCD4
+        Color(red: 0.61, green: 0.15, blue: 0.69),     // #9C27B0
+        Color(red: 0.30, green: 0.69, blue: 0.31),     // #4CAF50
+        Color(red: 0.88, green: 0.88, blue: 0.88),     // #E0E0E0
     ]
 
     static let ACCENT_NAMES_ZH = ["橙焰", "青电", "紫脉", "绿野", "白月"]
@@ -408,7 +407,6 @@ final class AppState {
         )
     }
 
-    /// 刷新锁屏控制权归属（有其它音频在播时让出）。幂等、轻量。
     func refreshRemoteControlAvailability() {
         RemoteCommandManager.shared.refreshAvailability()
     }
@@ -455,7 +453,6 @@ final class AppState {
     private func loadPersistedState() {
         let ud = UserDefaults.standard
 
-        // BPM
         bpm = ud.double(forKey: "bpm")
         if bpm <= 0 { bpm = 180.0 }
 
@@ -465,7 +462,7 @@ final class AppState {
         if let savedMode = ud.object(forKey: "accent_mode") as? Int, savedMode >= 0, savedMode <= 5 {
             accentMode = savedMode
         } else {
-            // 旧版布尔键迁移：开启 → 全部重音，关闭 → 全部轻音
+            // 旧版布尔键 accent 迁移（缺省视为开启）
             accentMode = (ud.object(forKey: "accent") as? Bool ?? true) ? 0 : 1
         }
         gainLevel = ud.integer(forKey: "gain_level")

@@ -164,7 +164,7 @@ struct State {
             std::make_shared<spdlog::sinks::dist_sink_mt>();
 
     std::shared_ptr<spdlog::logger> tick;
-    std::shared_ptr<spdlog::logger> fallback;  // 注册失败兜底
+    std::shared_ptr<spdlog::logger> fallback;
     /** tick logger 的系统日志 sink：drain 线程报丢弃数时用。 */
     std::shared_ptr<spdlog::sinks::sink> tickSystemSink;
 
@@ -262,7 +262,7 @@ inline std::shared_ptr<spdlog::logger> Fallback() noexcept {
     return ref;
 }
 
-} // namespace detail
+}
 
 inline std::shared_ptr<spdlog::logger> MakeLogger(const std::string& tag, bool realtime) {
     if (auto existing = spdlog::get(tag)) return existing;
@@ -340,7 +340,6 @@ inline void Init(const Config& config) noexcept {
 
         try {
             if (s.dir != config.logDir || s.bytes != config.fileBytes || s.count != config.fileCount) {
-                // 落盘目标变了：旧 sink 不能复用
                 if (s.attached && s.file) s.gate->remove_sink(s.file);
                 s.file.reset();
                 s.attached = false;
@@ -404,4 +403,4 @@ inline void Shutdown() noexcept {
     }
 }
 
-} // namespace beat::log
+}

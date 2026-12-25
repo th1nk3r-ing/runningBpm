@@ -59,11 +59,7 @@ private:
     bool entered_ = false;
 };
 
-/**
- * 音频引擎状态机 — 整合 Clock、SamplePlayer、Limiter。
- * 音频回调为单一串行线程，禁止锁/分配/日志；控制线程参数经 std::atomic 交换、
- * 在 callback 入口一次性加载；Clock 仅 callback 线程访问；样本更新等待在途 callback。
- */
+/** 音频回调为单一串行线程，禁止锁/分配/日志；控制线程参数经 std::atomic 交换、在 callback 入口一次性加载；Clock 仅 callback 线程访问；样本更新等待在途 callback。 */
 class AudioEngine {
 public:
     enum class State : int { Idle, Running, Paused };
@@ -159,10 +155,10 @@ public:
     using TickCallback = void (*)(void* userData, std::uint64_t beatSeq,
                                   std::uint64_t framePos, int sampleRate);
     void SetTickCallback(TickCallback cb, void* userData) noexcept {
-        tickCallbackSeq_.fetch_add(1, std::memory_order_acq_rel);   // → 奇数：写入中
+        tickCallbackSeq_.fetch_add(1, std::memory_order_acq_rel);
         tickCallback_.store(cb, std::memory_order_relaxed);
         tickCallbackUserData_.store(userData, std::memory_order_relaxed);
-        tickCallbackSeq_.fetch_add(1, std::memory_order_release);   // → 偶数：已发布
+        tickCallbackSeq_.fetch_add(1, std::memory_order_release);
     }
 
     void LoadTickSamples(const float* data, size_t length) noexcept {
@@ -208,7 +204,6 @@ public:
             ~CallbackReentryGuard() { active.clear(std::memory_order_release); }
         } callbackReentryGuard{callbackActive_};
 #endif
-        // 样本更新闸门：更新期间输出静音
         RealtimeSection section;
         if (!section.TryEnter(loading_, activeCallbacks_)) {
             WriteSilence(out, numFrames);
@@ -301,7 +296,7 @@ private:
     [[nodiscard]] TickCallbackSnapshot LoadTickCallback() const noexcept {
         for (int attempt = 0; attempt < 4; ++attempt) {
             const unsigned seq = tickCallbackSeq_.load(std::memory_order_acquire);
-            if ((seq & 1u) != 0u) continue;   // 写入中：重试
+            if ((seq & 1u) != 0u) continue;
             TickCallback callback = tickCallback_.load(std::memory_order_acquire);
             void* userData = tickCallbackUserData_.load(std::memory_order_acquire);
             if (tickCallbackSeq_.load(std::memory_order_acquire) == seq) {
@@ -360,7 +355,7 @@ private:
 
     std::atomic<double> bpm_{beat::kDefaultBpm};
     std::atomic<std::uint64_t> startGeneration_{0};
-    // 最新值请求；callback 之间的多次采样率更新会合并为最后一个值。
+    // callback 之间的多次采样率更新会合并为最后一个值。
     std::atomic<int> requestedSampleRate_{beat::kDefaultSampleRate};
     // 仅由 OnAudioCallback 所在线程访问。
     std::uint64_t appliedStartGeneration_ = 0;

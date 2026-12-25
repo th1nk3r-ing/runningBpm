@@ -55,7 +55,6 @@ import android.content.res.Resources;
 
 public class MainActivity extends AppCompatActivity {
 
-    // ===== 控件 =====
     private DrawerLayout drawerLayout;
     private ImageButton btnSettings;
     private TextView btnCloseSettings;
@@ -97,12 +96,10 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvSteps;
     private TextView btnStats;
 
-    // ===== 状态 =====
     private static final String TAG_UI = "RunBeat-UI";
-    /** BPM 产品区间（120–220，支持 0.1 精度）。 */
     private static final double MIN_BPM = 120.0;
     private static final double MAX_BPM = 220.0;
-    private static final int BPM_STEPS_PER_UNIT = 10;   // 0.1 精度
+    private static final int BPM_STEPS_PER_UNIT = 10;
 
     private double bpm = 180.0;
     private boolean isRunning = false;
@@ -110,33 +107,31 @@ public class MainActivity extends AppCompatActivity {
     private int elapsedSeconds = 0;
     private boolean isLocked = false;
     private int timbreIndex = 0;
-    private int gainLevel = 1; // 1=x1, 2=x2, 3=x3
+    private int gainLevel = 1;
     private int tickVolumePercent = 80;
     private int accentColorIndex = 0;
     private boolean soundAssetsLoaded;
     /** onCreate 恢复持久化状态期间抑制「用户操作」日志。 */
     private boolean restoringUi = true;
-    /** 长按前的 BPM；只在值真的变了时才记一条。 */
+    /** 长按起点 BPM，仅用于变化时补记一条日志。 */
     private double bpmHoldStart;
-    /** 拖动前的音量；只在值真的变了时才记一条。 */
+    /** 拖动起点音量，仅用于变化时补记一条日志。 */
     private int volumeAtTouchStart;
     private boolean cadenceSupported;
     private double lastCadenceSpm;
     private long lastBpmAnimMs;
     private int targetValueColor = 0xFF8E8E93;
 
-    // ===== 主题色系 =====
     private static final int[] ACCENT_COLORS = {
-        0xFFFF6B35, // 橙焰（默认）
-        0xFF00BCD4, // 青电
-        0xFF9C27B0, // 紫脉
-        0xFF4CAF50, // 绿野
-        0xFFE0E0E0, // 白月
+        0xFFFF6B35,
+        0xFF00BCD4,
+        0xFF9C27B0,
+        0xFF4CAF50,
+        0xFFE0E0E0,
     };
     private static final String[] ACCENT_NAMES_ZH = {"橙焰", "青电", "紫脉", "绿野", "白月"};
     private static final String[] ACCENT_NAMES_EN = {"Flame", "Cyan", "Purple", "Green", "White"};
 
-    // ===== 计时器 =====
     private final Handler timerHandler = new Handler(Looper.getMainLooper());
     private final Runnable timerRunnable = new Runnable() {
         @Override
@@ -153,37 +148,29 @@ public class MainActivity extends AppCompatActivity {
         }
     };
 
-    // ===== BPM 长按重复 =====
     private final Handler bpmHoldHandler = new Handler(Looper.getMainLooper());
     private Runnable bpmHoldRunnable = null;
 
-    // ===== 持久化 =====
     private PreferencesManager prefsManager;
 
-    // ===== BPM 持久化防抖 =====
     private final Handler prefsSaveHandler = new Handler(Looper.getMainLooper());
     private Runnable pendingBpmSave = null;
 
-    // ===== 解锁动画 =====
     private ObjectAnimator unlockAnimator = null;
 
-    // ===== 自动锁定 =====
     private final Handler autoLockHandler = new Handler(Looper.getMainLooper());
     private Runnable autoLockRunnable = null;
 
-    // ===== 来电自动暂停 =====
     // 通话监听归 MetronomeService；Activity 只申请权限并同步状态
     private ActivityResultLauncher<String> phonePermissionLauncher;
     private boolean phonePermissionRequested = false;
 
-    // ===== 通知权限（Android 13+ 前台服务通知） =====
     private ActivityResultLauncher<String> notificationPermissionLauncher;
     private boolean notificationPermissionRequested = false;
 
     private final MetronomeService.PlaybackStateListener serviceStateListener =
             this::syncUiWithServiceState;
 
-    // ===== 生命周期 =====
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -327,7 +314,6 @@ public class MainActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
-    // ===== 视图绑定 =====
 
     private void bindViews() {
         drawerLayout = findViewById(R.id.drawerLayout);
@@ -374,7 +360,6 @@ public class MainActivity extends AppCompatActivity {
         btnStats = findViewById(R.id.btnStats);
     }
 
-    // ===== 事件注册 =====
 
     private void setupListeners() {
         btnBpmMinus5.setOnClickListener(v -> adjustBpm(v, -5.0));
@@ -385,7 +370,6 @@ public class MainActivity extends AppCompatActivity {
         setupBpmHold(btnBpmMinus5, -5.0);
         setupBpmHold(btnBpmPlus5, +5.0);
 
-        // 长按 START/PAUSE = 完全停止
         btnStartPause.setOnClickListener(v -> toggleStartPause());
         btnStartPause.setOnLongClickListener(v -> {
             if (isLocked) return false;
@@ -393,7 +377,6 @@ public class MainActivity extends AppCompatActivity {
             return true;
         });
 
-        // 点击大号 BPM 数字：0.1 精度精确调整（按钮只做整数步进）。
         layoutCadenceTap.setOnClickListener(v -> {
             if (!isLocked) showBpmDialog();
         });
@@ -426,7 +409,7 @@ public class MainActivity extends AppCompatActivity {
         drawerAccent.setOnClickListener(v -> showAccentDialog());
 
         btnGain.setOnClickListener(v -> {
-            gainLevel = gainLevel % 3 + 1; // 1 → 2 → 3 → 1
+            gainLevel = gainLevel % 3 + 1;
             applyGainLevel();
             prefsManager.setGainLevel(gainLevel);
         });
@@ -474,7 +457,6 @@ public class MainActivity extends AppCompatActivity {
         btnRestart.setOnClickListener(v -> restartMetronome());
     }
 
-    // ===== 设置抽屉 =====
 
     private void openSettings() {
         drawerLayout.openDrawer(GravityCompat.START);
@@ -496,7 +478,6 @@ public class MainActivity extends AppCompatActivity {
                 : ContextCompat.getColor(this, R.color.textSecondary));
     }
 
-    // ===== 输出倍率 =====
 
     private void applyGainLevel() {
         if (gainLevel < 1) gainLevel = 1;
@@ -506,7 +487,6 @@ public class MainActivity extends AppCompatActivity {
         if (!restoringUi) Logx.i(TAG_UI, "gain=x" + gainLevel);
     }
 
-    // ===== 重音模式 =====
 
     private void showAccentDialog() {
         String[] names = getResources().getStringArray(R.array.accent_mode_names);
@@ -530,7 +510,6 @@ public class MainActivity extends AppCompatActivity {
         if (!restoringUi) Logx.i(TAG_UI, "accent=" + mode + " " + names[mode]);
     }
 
-    // ===== 音色切换 =====
 
     private void showTimbreDialog() {
         String[] names = getResources().getStringArray(R.array.timbre_names);
@@ -572,7 +551,6 @@ public class MainActivity extends AppCompatActivity {
         return restored;
     }
 
-    // ===== 解锁动画 =====
 
     private void startUnlockProgress() {
         cancelUnlockProgress();
@@ -606,7 +584,6 @@ public class MainActivity extends AppCompatActivity {
         unlockProgress.setProgress(0);
     }
 
-    // ===== 自动锁定 =====
 
     private void scheduleAutoLock() {
         cancelAutoLock();
@@ -628,9 +605,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // ===== BPM 调节 =====
 
-    /** 调整 BPM 并同步 UI/引擎/通知。 */
     private void adjustBpm(View source, double delta) {
         double newBpm = clampBpm(bpm + delta);
         if (newBpm != bpm) {
@@ -642,7 +617,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** 统一入口：夹取 → 量化到 0.1 → 同步引擎与 UI。 */
+    /** BPM 变更统一入口：夹取并量化到 0.1 后同步引擎与 UI。 */
     private void applyBpm(double newBpm) {
         if (isLocked) return;
         bpm = clampBpm(newBpm);
@@ -659,7 +634,7 @@ public class MainActivity extends AppCompatActivity {
         return String.format(Locale.US, "%.1f", bpm);
     }
 
-    /** 夹取到产品区间并量化到 0.1，避免 179.9999999 之类的浮点尾巴。 */
+    /** 量化到 0.1，避免浮点尾巴。 */
     private static double clampBpm(double value) {
         if (Double.isNaN(value) || Double.isInfinite(value)) return 180.0;
         double clamped = Math.max(MIN_BPM, Math.min(MAX_BPM, value));
@@ -770,7 +745,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // ===== BPM 持久化防抖 =====
 
     private void scheduleBpmSave() {
         if (pendingBpmSave != null) {
@@ -783,7 +757,6 @@ public class MainActivity extends AppCompatActivity {
         prefsSaveHandler.postDelayed(pendingBpmSave, 300);
     }
 
-    // ===== BPM 数字缩放动画 =====
 
     private void animateBpmChange() {
         final long now = SystemClock.elapsedRealtime();
@@ -800,7 +773,6 @@ public class MainActivity extends AppCompatActivity {
         anim.start();
     }
 
-    // ===== START / PAUSE =====
 
     private void toggleStartPause() {
         if (!isRunning) {
@@ -851,7 +823,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** 完全停止：结束计时/前台服务/原生流并清除可恢复运行态。 */
     private void stopPlayback() {
         Logx.i(TAG_UI, "stop");
         MetronomeService.finishCadenceSessionNow();
@@ -884,7 +855,6 @@ public class MainActivity extends AppCompatActivity {
         super.onBackPressed();
     }
 
-    // ===== RESTART =====
 
     private void restartMetronome() {
         MetronomeService.finishCadenceSessionNow();
@@ -910,7 +880,6 @@ public class MainActivity extends AppCompatActivity {
         updateServiceNotification();
     }
 
-    // ===== 前台服务通知同步 =====
 
     private void updateServiceNotification() {
         if (!isRunning) return;
@@ -921,7 +890,6 @@ public class MainActivity extends AppCompatActivity {
         startService(svcIntent);
     }
 
-    // ===== 来电自动暂停（权限 / 与 Service 状态同步）=====
 
     /** 惰性申请 READ_PHONE_STATE；已授予时确保 Service 已注册监听。 */
     private void maybeRequestPhonePermission() {
@@ -949,14 +917,13 @@ public class MainActivity extends AppCompatActivity {
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
     }
 
-    /** 回到前台时读取持久化状态，对齐 UI 与计时器（如通话暂停仍在进行）。 */
     private void syncFromPersistedState() {
         boolean running = MetronomeService.hasPersistedPlayback(this);
         boolean paused = running && MetronomeService.wasPersistedPaused(this);
         syncUiWithServiceState(running, paused);
     }
 
-    /** 将 Service 驱动的运行/暂停状态映射到本页 UI 与计时器；主线程调用。 */
+    /** 主线程调用。 */
     private void syncUiWithServiceState(boolean running, boolean paused) {
         if (running == isRunning && paused == isPaused) return;
         isRunning = running;
@@ -976,7 +943,6 @@ public class MainActivity extends AppCompatActivity {
         updateUI();
     }
 
-    // ===== 电池优化引导 =====
 
     /** 仅在 onCreate 检查一次，避免每次 START 都打扰。 */
     private void checkBatteryOptimization() {
@@ -1001,7 +967,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // ===== UI 刷新 =====
 
     private void updateUI() {
         updateBpmDisplay();
@@ -1022,7 +987,6 @@ public class MainActivity extends AppCompatActivity {
         updateCadenceUi();
     }
 
-    /** 环形仪表与步数；由 1s 计时器与状态变化驱动。 */
     private void updateCadenceUi() {
         if (cadenceRing == null || tvPrimaryValue == null) return;
 
@@ -1154,7 +1118,6 @@ public class MainActivity extends AppCompatActivity {
         btnRestart.setVisibility(isRunning ? View.VISIBLE : View.GONE);
     }
 
-    // ===== 主题色 =====
 
     private void showThemeDialog() {
         AlertDialog.Builder b = new AlertDialog.Builder(this);

@@ -55,8 +55,8 @@ public:
                 bitsPerSample = Read16(wavData, payloadPos + 14);
 
                 if (audioFormat != 1) return false; // PCM only
-                if (numChannels != 1) return false; // Mono only
-                if (bitsPerSample != 16) return false; // 16-bit only
+                if (numChannels != 1) return false;
+                if (bitsPerSample != 16) return false;
 
             } else if (chunkId == 0x61746164) { // "data"
                 if ((chunkSize & 1U) != 0) return false; // PCM16 requires complete samples.
@@ -90,8 +90,7 @@ public:
     [[nodiscard]] const std::vector<float>& GetSamples() const { return samples_; }
     [[nodiscard]] int GetSampleRate() const { return sampleRate_; }
 
-    /** 线性重采样（采样率变化后重采样已载样本）。非正/相等率时原样返回，
-     *  避免 ratio=inf/NaN —— 非法输入视作防御性失败而非崩溃。 */
+    /** 非正采样率：debug 由 assert 拦截，release 原样返回，避免 ratio 为负/0/inf/NaN 导致 outLen 巨大或为 0。 */
     static std::vector<float> Resample(
             const std::vector<float>& input, int inRate, int outRate) {
         if (inRate <= 0 || outRate <= 0) {
@@ -188,8 +187,7 @@ struct WavGenerator {
         return wav;
     }
 
-    /** 生成"塑料/木块"click：强拍 ~3.2kHz/45ms，弱拍 ~2.4kHz/30ms；0.4ms 淡入、
-     *  2ms 淡出抑制边界突变，并裁剪到 ±0.6 以免默认增益下触及硬限幅。 */
+    /** 生成"塑料/木块"click：淡入淡出抑制边界突变与截断咔声，裁剪以免默认增益下触及硬限幅。 */
     static std::vector<float> MakeWoodTick(int sampleRate, bool accent) noexcept {
         const float durationSec = accent ? 0.045f : 0.030f;
         const float fundamental = accent ? 3200.0f : 2400.0f;
@@ -205,7 +203,7 @@ struct WavGenerator {
 
         std::vector<float> data(length, 0.0f);
 
-        // 主体：单一基频 + 轻微 1.5x 不和谐分量（金属感而非纯正弦）
+        // 1.5x 不和谐分量用于获得金属感而非纯正弦
         const float twoPi = 6.28318530718f;
         for (int i = 0; i < length; ++i) {
             float t = static_cast<float>(i) / sampleRate;
@@ -215,7 +213,6 @@ struct WavGenerator {
             data[i] = tone * clickAmp * env;
         }
 
-        // 极短噪声瞬态（仅前 0.8ms）
         unsigned seed = accent ? 1337u : 7331u;
         for (int i = 0; i < noiseLen && i < length; ++i) {
             seed = seed * 1664525u + 1013904223u;
@@ -224,7 +221,7 @@ struct WavGenerator {
             data[i] += n * noiseAmp * ne;
         }
 
-        // Attack 淡入 / 末尾淡出（消除数字突变与截断咔声）
+        // 消除数字突变与截断咔声
         for (int i = 0; i < fadeIn && i < length; ++i) {
             data[i] *= static_cast<float>(i) / fadeIn;
         }

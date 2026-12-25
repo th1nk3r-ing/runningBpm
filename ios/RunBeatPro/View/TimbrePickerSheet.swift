@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 音色选择弹窗
 struct TimbrePickerSheet: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss

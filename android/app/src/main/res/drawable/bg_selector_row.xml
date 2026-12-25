@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 音色选择行背景：深色卡片 + 橙色描边 + 点按涟漪 (minSdk 26) -->
 <ripple xmlns:android="http://schemas.android.com/apk/res/android"
     android:color="#44FF6B35">
     <item>

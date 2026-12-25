@@ -1,5 +1,3 @@
-/** Log.hpp 验收测试：文件开关、级别过滤、Shutdown 后重用。 */
-
 #include "../core/Log.hpp"
 
 #include <atomic>
@@ -41,7 +39,7 @@ std::string NewDir() {
     return dir != nullptr ? std::string(dir) : std::string();
 }
 
-} // namespace
+}
 
 int main() {
     char dirTemplate[] = "/tmp/runbeat-log-test-XXXXXX";
@@ -92,7 +90,6 @@ int main() {
     const bool reinitOk = Contains(ReadFile(logPath), "after-reinit");
     printf("re-init after shutdown: %s\n", reinitOk ? "yes" : "no");
 
-    // 轮转：8 KiB × 3，写入远超容量
     const std::string rotDir = NewDir();
     const std::size_t rotBytes = std::size_t(8) << 10;
     beat::log::Init({rotDir, spdlog::level::trace, rotBytes, 3, true});
@@ -110,7 +107,6 @@ int main() {
            rotated ? "yes" : "no", capped ? "yes" : "no", newestKept ? "yes" : "no",
            oldestDropped ? "yes" : "no");
 
-    // 关开关时先 flush，不依赖 Shutdown
     const std::string flushDir = NewDir();
     beat::log::Init({flushDir, spdlog::level::trace, std::size_t(1) << 20, 3, true});
     beat::log::Get("Flush")->info("flush-before-unbind");
@@ -119,7 +115,6 @@ int main() {
     beat::log::Shutdown();
     printf("flush on unbind: %s\n", flushed ? "yes" : "no");
 
-    // 关闭不建文件；打开即产出空文件
     const std::string emptyDir = NewDir();
     beat::log::Init({emptyDir, spdlog::level::trace, std::size_t(1) << 20, 3, false});
     const bool noFileWhileOff = !FileExists(emptyDir + "/runbeat.log");
@@ -134,7 +129,6 @@ int main() {
            noFileWhileOff ? "yes" : "no", emptyFileOnEnable ? "yes" : "no",
            wroteAfterEnable ? "yes" : "no");
 
-    // 并发写 + 并发开关：行完整性与线程内顺序
     const std::string stressDir = NewDir();
     beat::log::Init({stressDir, spdlog::level::trace, std::size_t(32) << 20, 3, true});
     std::atomic<bool> stopToggle{false};
@@ -221,7 +215,7 @@ int main() {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     if (tick != nullptr) {
-        // 队列 256 槽：一口气灌 4000 条必然溢出，验证丢弃计数能落盘
+        // 队列 256 槽，灌 4000 条必然溢出
         for (int i = 0; i < 4000; ++i) tick->log(spdlog::level::trace, "burst={}", i);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -240,8 +234,7 @@ int main() {
     const bool degraded = !FileExists("/dev/null/nope/runbeat.log");
     printf("unwritable dir degraded: %s\n", degraded ? "yes" : "no");
 
-    // 生命周期边界
-    beat::log::Get("PreInit")->info("pre-init");  // Init 前取用
+    beat::log::Get("PreInit")->info("pre-init");
     beat::log::SetFileEnabled(true);              // 未 Init，不得建文件
     beat::log::Shutdown();                        // 未 Init，应为 no-op
     const std::string cycleDir = NewDir();

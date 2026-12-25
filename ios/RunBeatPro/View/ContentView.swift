@@ -5,7 +5,6 @@ import Combine
 struct ContentView: View {
     @Environment(AppState.self) private var state
 
-    /// 计时器驱动
     @State private var timerCancellable: Any? = nil
     @State private var showSettings = false
 
@@ -64,7 +63,7 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 左边缘滑出
+    // MARK: -
 
     private var edgeSwipeArea: some View {
         Rectangle()
@@ -82,7 +81,7 @@ struct ContentView: View {
             .allowsHitTesting(!showSettings)
     }
 
-    // MARK: - Timer
+    // MARK: -
 
     private func startTimer() {
         let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -102,7 +101,7 @@ struct ContentView: View {
         timerCancellable = nil
     }
 
-    // MARK: - Remote Commands
+    // MARK: -
 
     private func setupRemoteCommands() {
         RemoteCommandManager.shared.configure(
@@ -130,7 +129,7 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Color 扩展
+// MARK: -
 
 extension Color {
     static let background = Color(red: 18/255, green: 18/255, blue: 18/255)  // #121212

@@ -18,7 +18,7 @@
 
 static constexpr const char* kLogTag = "RunBeat-Native";
 
-// 每拍一行：跑在音频回调线程，走裸指针、避开 registry 锁。
+// 跑在音频回调线程：用裸指针规避 registry 锁
 static void LogTick(void* /*userData*/, std::uint64_t beatSeq,
                     std::uint64_t framePos, int sampleRate) {
     spdlog::logger* logger = beat::log::TickLogger();
@@ -38,7 +38,7 @@ static std::vector<float> gTickLoSamples;
 static std::vector<float> gChimeSamples;
 static bool gHaveChimeSamples = false;
 static int gSamplesLoadedRate = 0;
-static bool gUseAssetSamples = false;  // false = 仅生成式 fallback tick
+static bool gUseAssetSamples = false;
 
 // 流断开标志：errorCallback（音频线程）写入，主线程检查并重建
 static std::atomic<bool> gStreamError{false};
@@ -245,7 +245,6 @@ static bool OpenStream() {
     AAudioStreamBuilder_setDataCallback(builder, dataCallback, nullptr);
     AAudioStreamBuilder_setErrorCallback(builder, errorCallback, nullptr);
 
-    // 有其它音频时直接 SHARED；否则先试 EXCLUSIVE 低延迟，失败回退 SHARED
     if (gMixWithOthers.load(std::memory_order_relaxed)) {
         AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
         result = AAudioStreamBuilder_openStream(builder, &gStream);
@@ -354,7 +353,7 @@ static void RequestStreamStop() {
     if (r != AAUDIO_OK) beat::log::Get(kLogTag)->error("requestStop failed: {}", r);
 }
 
-/** 重建流并按引擎状态决定是否启动；必须在非音频线程调用。 */
+// 必须在非音频线程调用
 static bool RebuildStream() {
     beat::log::Get(kLogTag)->info("RebuildStream: closing dead stream");
     CloseStream();
@@ -384,7 +383,7 @@ static bool RebuildStream() {
     return true;
 }
 
-/** 初始化流及 fallback 样本；Activity 与 sticky Service 共用。 */
+// Activity 与 sticky Service 共用入口
 static bool InitializeEngine() {
     if (!OpenStream()) return false;
 
@@ -566,7 +565,7 @@ Java_com_runbeat_audio_AudioEngine_nativeTriggerChimeRaw(JNIEnv * /*env*/, jclas
     gEngine.TriggerChime();
 }
 
-/** 由 Java 层 1 秒定时器在主线程调用；返回是否重建过流。 */
+// 由 Java 层 1 秒定时器在主线程调用
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_runbeat_audio_AudioEngine_nativeRebuildStreamIfNeededRaw(
         JNIEnv* /*env*/, jclass /*clazz*/) {
@@ -596,7 +595,6 @@ Java_com_runbeat_audio_AudioEngine_nativeDestroyRaw(JNIEnv* /*env*/, jclass /*cl
     gNativeInitialized.store(false, std::memory_order_release);
 }
 
-// Java 侧 Logx 的 JNI 桥接
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_runbeat_audio_Logx_nativeInitLoggingRaw(
         JNIEnv* env, jclass /*clazz*/, jstring logDir, jboolean fileEnabled) {

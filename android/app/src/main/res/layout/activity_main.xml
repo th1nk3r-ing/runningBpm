@@ -19,7 +19,6 @@
     android:paddingTop="12dp"
     android:paddingBottom="16dp">
 
-    <!-- 状态栏 -->
     <LinearLayout
         android:id="@+id/layoutStatusBar"
         android:layout_width="match_parent"
@@ -96,7 +95,6 @@
         android:background="#262626"
         android:layout_marginBottom="8dp" />
 
-    <!-- 步频环形仪表 -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="240dp"
@@ -197,7 +195,6 @@
 
     </FrameLayout>
 
-    <!-- 计时器 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -235,7 +232,6 @@
 
     </LinearLayout>
 
-    <!-- 步数 / 统计入口 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="40dp"
@@ -266,7 +262,6 @@
 
     </LinearLayout>
 
-    <!-- BPM 微调 -->
     <LinearLayout
         android:id="@+id/layoutBpmControls"
         android:layout_width="match_parent"
@@ -319,7 +314,6 @@
 
     </LinearLayout>
 
-    <!-- 启停 -->
     <Button
         android:id="@+id/btnStartPause"
         android:layout_width="match_parent"
@@ -337,7 +331,6 @@
         android:background="#262626"
         android:layout_marginBottom="8dp" />
 
-    <!-- 音量 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

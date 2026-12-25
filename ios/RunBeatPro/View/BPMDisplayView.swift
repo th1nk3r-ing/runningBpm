@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// BPM 数字 + 标签
 struct BPMDisplayView: View {
     @Environment(AppState.self) private var state
     @State private var scale: CGFloat = 1.0
@@ -20,7 +19,6 @@ struct BPMDisplayView: View {
                 .shadow(color: .white.opacity(0.3), radius: 2)
         }
         .onChange(of: state.bpm) { _, _ in
-            // 缩放弹跳动画
             withAnimation(.spring(response: 0.2, dampingFraction: 0.5)) {
                 scale = 1.25
             }

@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 音量滑块 + 倍率按钮
 struct VolumeRow: View {
     @Environment(AppState.self) private var state
     @State private var volumeBeforeDrag: Float?

@@ -1,11 +1,4 @@
-/**
- * CadenceDetector.hpp 验收测试
- *
- * 合成信号：重力 + 1.5Hz 摆臂 + 落脚冲击串 + 噪声，支持匀速、斜坡、漏步与
- * 误触发注入；默认 200Hz，可切 100Hz 并叠加时间戳抖动。
- *
- * 编译：g++ -std=c++17 -O2 -I../.. -o cadence_detector_test cadence_detector_test.cpp
- */
+// 编译：g++ -std=c++17 -O2 -I../.. -o cadence_detector_test cadence_detector_test.cpp
 
 #include "../core/CadenceDetector.hpp"
 
@@ -30,7 +23,6 @@ void Check(const char* name, bool ok, const char* detail = "") {
 constexpr double kTwoPi = 6.28318530717958647692;
 constexpr std::int64_t kSecondNs = 1000000000LL;
 
-/** 跑步信号：可匀速或线性变速，可注入漏步与额外冲击。 */
 struct Signal {
     double spmStart = 180.0;
     double spmEnd = -1.0;          // <0 表示不变速
@@ -41,7 +33,7 @@ struct Signal {
     double noiseAmp = 0.15;
     double skipAtSec = -1.0;       // 该时刻所在的一拍不产生冲击
     double spuriousDelaySec = -1.0; // 相对步点的额外冲击时刻
-    int spuriousEvery = 0;         // 每 N 拍注入一次
+    int spuriousEvery = 0; // 每 N 拍注入一次
     std::mt19937 rng{2024};
 
     double SpmAt(double t) const {
@@ -297,7 +289,7 @@ void TestSprintAcceleration() {
     runner.Start(200.0);
 
     std::vector<double> samples;
-    for (int i = 0; i < 24; ++i) {   // 12s，每 0.5s 采样
+    for (int i = 0; i < 24; ++i) {
         runner.Feed(0.5, signal);
         samples.push_back(runner.detector.GetSnapshot().cadenceSpm);
     }
@@ -317,7 +309,6 @@ void TestSprintAcceleration() {
     Check("sprint bounded", peak <= 245.0 && maxUp <= 12.0, detail);
 }
 
-/** 170 SPM 下每 3 拍注入一次 250ms 后的误触发。 */
 void TestSpuriousArtifacts() {
     Runner runner;
     Signal signal;
@@ -705,7 +696,7 @@ void TestLargeTimestampJump() {
           detail);
 }
 
-} // namespace
+}
 
 int main() {
     TestSteadyCadence();

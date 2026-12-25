@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// START / PAUSE / RESUME 控制按钮
 struct StartPauseButton: View {
     @Environment(AppState.self) private var state
 

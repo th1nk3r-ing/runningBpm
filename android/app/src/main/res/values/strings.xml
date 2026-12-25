@@ -38,7 +38,6 @@
     <string name="dialog_battery_msg">为确保跑步时节拍器后台长时间（4h+）不被系统杀死，建议将 RunBeat Pro 加入电池优化白名单。</string>
     <string name="btn_go_to_settings">去设置</string>
 
-    <!-- 前台服务通知 -->
     <string name="notif_channel_name">跑步节拍器</string>
     <string name="notif_channel_desc">后台运行时的常驻通知</string>
     <string name="notif_state_running">运行中</string>
@@ -46,7 +45,6 @@
     <string name="notif_state_stopped">已停止</string>
     <string name="notif_action_stop">停止</string>
 
-    <!-- 重音模式名称 -->
     <string-array name="accent_mode_names">
         <item>全部重音</item>
         <item>全部轻音</item>
@@ -56,7 +54,6 @@
         <item>每 4 拍轻音</item>
     </string-array>
 
-    <!-- 音色名称 -->
     <string-array name="timbre_names">
         <item>默认</item>
         <item>底鼓</item>
@@ -65,7 +62,6 @@
         <item>边击</item>
         <item>强弱拍</item>
     </string-array>
-    <!-- 步频 -->
     <string name="label_spm">SPM</string>
     <string name="label_target_word">目标</string>
     <string name="label_waiting">等待步伐</string>
