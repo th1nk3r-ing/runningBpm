@@ -18,7 +18,7 @@ struct StatusBarView: View {
                     .foregroundColor(state.accentColor)
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel(localized("desc_settings"))
+            .accessibilityLabel(state.localized("desc_settings"))
             .padding(.trailing, 8)
 
             Circle()
@@ -39,11 +39,11 @@ struct StatusBarView: View {
 
     private var statusText: String {
         if !state.isRunning {
-            return localized("status_stopped")
+            return state.localized("status_stopped")
         } else if state.isPaused {
-            return localized("status_paused")
+            return state.localized("status_paused")
         } else {
-            return localized("status_running")
+            return state.localized("status_running")
         }
     }
 
@@ -115,14 +115,5 @@ struct StatusBarView: View {
     private func cancelUnlock() {
         isUnlocking = false
         unlockProgress = 0.0
-    }
-
-    // MARK: -
-
-    private func localized(_ key: String) -> String {
-        let table = "Localizable"
-        let path = Bundle.main.path(forResource: state.currentLanguage, ofType: "lproj")
-        let bundle = path.flatMap { Bundle(path: $0) } ?? .main
-        return bundle.localizedString(forKey: key, value: nil, table: table)
     }
 }

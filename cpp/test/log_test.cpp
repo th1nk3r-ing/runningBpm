@@ -213,12 +213,10 @@ int main() {
     if (tick != nullptr) {
         tick->log(spdlog::level::trace, "beat={} frame={} sr={}", 42ULL, 7680ULL, 48000);
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
     if (tick != nullptr) {
         // 队列 256 槽，灌 4000 条必然溢出
         for (int i = 0; i < 4000; ++i) tick->log(spdlog::level::trace, "burst={}", i);
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
     beat::log::Shutdown();
     const std::string tickLog = ReadFile(tickDir + "/runbeat.log");
     const bool beatLanded = Contains(tickLog, "[RunBeat-Beat]")

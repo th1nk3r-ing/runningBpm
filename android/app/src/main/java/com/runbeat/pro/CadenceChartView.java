@@ -19,11 +19,11 @@ import java.util.Locale;
 /** 近 60 秒步频趋势 — 0 表示该秒无数据，断开折线。 */
 public final class CadenceChartView extends View {
 
-    private static final int POINTS = 60;
-    private static final float BASE_MIN = 150f;
-    private static final float BASE_MAX = 210f;
+    static final int HISTORY_POINTS = 60;
+    static final float BASE_MIN = 150f;
+    static final float BASE_MAX = 210f;
 
-    private final float[] values = new float[POINTS];
+    private final float[] values = new float[HISTORY_POINTS];
     private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint targetPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -57,7 +57,7 @@ public final class CadenceChartView extends View {
 
     public void setData(float[] history, float targetSpm, int accentColor) {
         if (history != null) {
-            System.arraycopy(history, 0, values, 0, Math.min(history.length, POINTS));
+            System.arraycopy(history, 0, values, 0, Math.min(history.length, HISTORY_POINTS));
         }
         this.targetSpm = targetSpm;
         this.accentColor = accentColor;
@@ -103,8 +103,8 @@ public final class CadenceChartView extends View {
                 adjustAlpha(accentColor, 0.18f), Color.TRANSPARENT, Shader.TileMode.CLAMP));
 
         int index = 0;
-        final float stepX = (right - left) / (POINTS - 1);
-        while (index < POINTS) {
+        final float stepX = (right - left) / (HISTORY_POINTS - 1);
+        while (index < HISTORY_POINTS) {
             if (values[index] <= 0f) {
                 ++index;
                 continue;
@@ -113,7 +113,7 @@ public final class CadenceChartView extends View {
             fillPath.reset();
             final int segmentStart = index;
             boolean first = true;
-            while (index < POINTS && values[index] > 0f) {
+            while (index < HISTORY_POINTS && values[index] > 0f) {
                 final float x = left + stepX * index;
                 final float y = yFor(values[index], min, max, bottom);
                 if (first) {

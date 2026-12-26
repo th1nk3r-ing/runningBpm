@@ -45,7 +45,6 @@
 		0B62A423617FBE5A89C42BEF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		0D185F3CF0A88C1103362C5D /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		0FF28165C7C33E82C2A08FB3 /* TimerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimerView.swift; sourceTree = "<group>"; };
-		1ABA7FFBE293F7D263E983B2 /* Mixer.hpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.h; path = Mixer.hpp; sourceTree = "<group>"; };
 		1E4901310096719835A744EB /* ThemePickerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemePickerSheet.swift; sourceTree = "<group>"; };
 		21597F06EB874A419737FDE3 /* upbeat.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = upbeat.wav; sourceTree = "<group>"; };
 		355DF0E85B4CBA5A43E16AC3 /* tick_hi.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = tick_hi.wav; sourceTree = "<group>"; };
@@ -240,7 +239,6 @@
 				522334B9C399B6E376BE8E38 /* Constants.hpp */,
 				4BDEF6DD726D32B1DE4B0645 /* Limiter.hpp */,
 				9CCF8C1CAA1111D27C91C573 /* Log.hpp */,
-				1ABA7FFBE293F7D263E983B2 /* Mixer.hpp */,
 				FBE103839CA017C5E2C6AC6F /* SamplePlayer.hpp */,
 				38088EA46E9B3425FB99C3CF /* WavLoader.hpp */,
 			);

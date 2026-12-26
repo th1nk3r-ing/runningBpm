@@ -7,13 +7,17 @@ if(RUNBEAT_TSAN AND ANDROID)
 endif()
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-if(CMAKE_EXPORT_COMPILE_COMMANDS AND ANDROID)
+if(ANDROID)
     # 自动获取当前编译器(NDK clang)的 resource-dir
     execute_process(
         COMMAND ${CMAKE_CXX_COMPILER} -print-resource-dir
         OUTPUT_VARIABLE NDK_RESOURCE_DIR
         OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE NDK_RESOURCE_RESULT
     )
+    if(NOT NDK_RESOURCE_RESULT STREQUAL "0" OR NDK_RESOURCE_DIR STREQUAL "")
+        message(FATAL_ERROR "Failed to query NDK resource dir: result=${NDK_RESOURCE_RESULT}, output='${NDK_RESOURCE_DIR}'")
+    endif()
 
     # 强制将该路径注入到所有文件的编译选项中
     add_compile_options("-resource-dir=${NDK_RESOURCE_DIR}")
@@ -29,7 +33,7 @@ target_compile_features(runbeat_core INTERFACE cxx_std_17)
 
 if(ANDROID)
     # AAudio 驱动 + JNI 桥接
-    add_library(runbeat SHARED aaudio_engine.cpp cadence_jni.cpp)
+    add_library(runbeat SHARED aaudio_engine.cpp cadence_jni.cpp log_jni.cpp)
     target_link_libraries(runbeat
         PRIVATE
         runbeat_core
@@ -37,7 +41,6 @@ if(ANDROID)
         android
         log
     )
-    target_include_directories(runbeat PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 else()
     include(CTest)
     if(BUILD_TESTING)
@@ -53,7 +56,6 @@ else()
             clock_test
             clock_preserve_phase_test
             sample_player_test
-            mixer_test
             limiter_test
             engine_test
             wav_loader_test

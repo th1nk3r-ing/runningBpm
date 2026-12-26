@@ -101,12 +101,12 @@ struct BeatRecord {
 
 class BeatQueue final {
 public:
-    bool Push(const char* data, std::size_t size, spdlog::level::level_enum level,
+    void Push(const char* data, std::size_t size, spdlog::level::level_enum level,
               spdlog::log_clock::time_point time) noexcept {
         const std::uint32_t head = head_.load(std::memory_order_relaxed);
         if (head - tail_.load(std::memory_order_acquire) >= kBeatSlots) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
-            return false;
+            return;
         }
         BeatRecord& slot = slots_[head & (kBeatSlots - 1)];
         slot.size = static_cast<std::uint16_t>(size < kBeatTextMax ? size : kBeatTextMax);
@@ -114,7 +114,6 @@ public:
         slot.level = level;
         slot.time = time;
         head_.store(head + 1, std::memory_order_release);
-        return true;
     }
 
     bool Pop(BeatRecord& out) noexcept {
@@ -165,7 +164,7 @@ struct State {
 
     std::shared_ptr<spdlog::logger> tick;
     std::shared_ptr<spdlog::logger> fallback;
-    /** tick logger 的系统日志 sink：drain 线程报丢弃数时用。 */
+    /** drain 线程报丢弃数时用的系统日志 sink（Android 复用 tick logger 的，Apple 单独建）。 */
     std::shared_ptr<spdlog::sinks::sink> tickSystemSink;
 
     std::thread drain;
@@ -236,9 +235,7 @@ inline std::vector<spdlog::sink_ptr> MakeSinks(const std::string& tag, bool real
     }
 #elif defined(__APPLE__)
     // Apple 没有无锁的系统日志 sink：realtime 只入队，避免给回调挂 std::mutex
-    if (realtime) {
-        sinks.push_back(std::make_shared<spdlog::sinks::null_sink_st>());
-    } else {
+    if (!realtime) {
         sinks.push_back(std::make_shared<OsLogSink>(tag));
     }
 #else
@@ -356,8 +353,15 @@ inline void Init(const Config& config) noexcept {
             if (s.tick) {
                 // 默认 handler 会在回调线程取静态锁、调 localtime 再 fprintf，这里直接丢弃
                 s.tick->set_error_handler([](const std::string&) {});
+#if defined(__ANDROID__)
                 const auto& sinks = s.tick->sinks();
                 s.tickSystemSink = sinks.empty() ? nullptr : sinks.front();
+#elif defined(__APPLE__)
+                // 回调线程不能碰 OsLogSink 的 mutex，单独建给 drain 线程用
+                s.tickSystemSink = std::make_shared<OsLogSink>(std::string(detail::kTickTag));
+#else
+                s.tickSystemSink = nullptr;
+#endif
             }
         } catch (...) {
         }

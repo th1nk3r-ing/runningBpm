@@ -46,6 +46,10 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     PlaybackIntentPaused,   // 用户暂停：流重建但不启动 driver
 };
 
+@interface AudioEngineBridge ()
+- (void)initializeEngine;
+@end
+
 @implementation AudioEngineBridge {
     AudioUnitDriver *_driver;
     int _sampleRate;
@@ -58,10 +62,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     BOOL _rebuildRetryScheduled;
     NSUInteger _rebuildRetryAttempts;
     NSUInteger _rebuildRetryGeneration;
-
-    // initializeEngine 幂等闸门：只在 +shared 路径执行一次（publish-once），
-    // 二次调用不得用硬编码默认值覆盖已持久化的音量/accent。
-    BOOL _initializeEngineCalled;
 
     // 所有桥接可变状态的唯一串行队列
     dispatch_queue_t _stateQueue;
@@ -89,9 +89,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 
 - (void)initializeEngine {
     [self _syncState:^() {
-        if (self->_initializeEngineCalled) return;
-        self->_initializeEngineCalled = YES;
-
         gEngine.SetSampleRate(self->_sampleRate);
         gEngine.SetTickVolume(beat::kDefaultTickGain);
         gEngine.SetChimeVolume(beat::kDefaultChimeGain);
@@ -110,21 +107,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
         }
 
         ::beat::log::Get(kBridgeLogTag)->info("initialized (sampleRate={})", self->_sampleRate);
-    }];
-}
-
-// 进程级生命期是刻意的：gEngine 与 driver 由单例持有，App 退出时释放。
-/// 如需手动释放（例如 AppExtension 场景）可调用本方法；App 内不会调用。
-- (void)destroyEngine {
-    [self _syncState:^() {
-        [self->_driver stop];
-        self->_driver = nil;
-        gEngine.Stop();
-        self->_playbackIntent = PlaybackIntentIdle;
-        self->_isRunning = NO;
-        self->_isPaused = NO;
-        [self _cancelStreamRebuildRetryLocked];
-        ::beat::log::Get(kBridgeLogTag)->info("destroyed");
     }];
 }
 
@@ -209,10 +191,7 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
                                   object:self];
             return;
         }
-        if (![self->_driver start]) {
-            self->_needsStreamRebuild = YES;
-            [self _attemptStreamRestartLockedWithNotify:NO];
-        }
+        [self _attemptStreamRestartLockedWithNotify:NO];
     }];
 }
 
@@ -227,8 +206,8 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 /// 确保 driver 可用并按 _playbackIntent 启动。复用健康 driver，仅在缺失/!ready
 /// 时重建；start 失败的 driver 一并丢弃让退避重试重建。返回 NO 时登记
 /// _needsStreamRebuild 并安排重试。
-/// notify：start/resume 直接调用传 NO（Swift 依返回值镜像）；内部路径（重试、
-/// 路由变化、中断结尾）传 YES，投递 StateChanged 通知 —— 这些转态 Swift 无法
+/// notify：start/resume 及中断恢复直接调用传 NO（Swift 依返回值/已有状态协调）；
+/// 内部路径（路由变化、重试）传 YES，投递 StateChanged 通知 —— 这些转态 Swift 无法
 /// 由返回值得知。仅在 isRunning/isPaused 真变化时通知。
 - (BOOL)_attemptStreamRestartLockedWithNotify:(BOOL)notify {
     const BOOL oldRunning = self->_isRunning;
@@ -654,10 +633,6 @@ static void WriteBridgeLog(spdlog::level::level_enum level, NSString* category, 
 
 + (void)setFileLoggingEnabled:(BOOL)enabled {
     ::beat::log::SetFileEnabled(enabled);
-}
-
-+ (void)logDebug:(NSString *)category message:(NSString *)message {
-    WriteBridgeLog(spdlog::level::debug, category, message);
 }
 
 + (void)logInfo:(NSString *)category message:(NSString *)message {

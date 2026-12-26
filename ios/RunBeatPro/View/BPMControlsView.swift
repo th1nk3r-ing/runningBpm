@@ -12,8 +12,7 @@ struct BPMControlsView: View {
             bpmButton(delta: +1)
             bpmButton(delta: +5)
         }
-        .disabled(state.isLocked)
-        .opacity(state.isLocked ? 0.6 : 1.0)
+        .lockedStyle(state.isLocked)
     }
 
     @ViewBuilder

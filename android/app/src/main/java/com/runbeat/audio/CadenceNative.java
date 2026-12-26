@@ -5,7 +5,6 @@ import java.util.Arrays;
 /** JNI 桥接 — native 实现在 cpp/cadence_jni.cpp；库未加载时公开方法安全降级（no-op/全 0/false），不抛异常。 */
 public final class CadenceNative {
 
-    private static final String TAG = "CadenceNative";
     public static final int SNAPSHOT_FIELDS = 10;
 
     public static final int CADENCE = 0;
@@ -19,48 +18,37 @@ public final class CadenceNative {
     public static final int ENVELOPE = 8;
     public static final int ACCURACY_VALID = 9;
 
-    private static boolean libraryLoaded;
-
-    static {
-        try {
-            System.loadLibrary("runbeat");
-            libraryLoaded = true;
-        } catch (Throwable t) {
-            android.util.Log.e(TAG, "Failed to load librunbeat.so — cadence disabled", t);
-        }
-    }
-
     private CadenceNative() {}
 
     public static boolean isAvailable() {
-        return libraryLoaded;
+        return AudioEngine.isAvailable();
     }
 
     public static void reset() {
-        if (libraryLoaded) resetRaw();
+        if (AudioEngine.isAvailable()) resetRaw();
     }
 
     public static void setTarget(double spm) {
-        if (libraryLoaded) setTargetRaw(spm);
+        if (AudioEngine.isAvailable()) setTargetRaw(spm);
     }
 
     /** 传入实测采样率（合法范围 50–2000 Hz），变更后下一有效样本重新同步滤波。 */
     public static void setSampleRate(double hz) {
-        if (libraryLoaded) setSampleRateRaw(hz);
+        if (AudioEngine.isAvailable()) setSampleRateRaw(hz);
     }
 
     /** 返回本次 push 后的 tracking 状态；库未加载时为 false。 */
     public static boolean push(float x, float y, float z, long tsNanos) {
-        return libraryLoaded && pushRaw(x, y, z, tsNanos);
+        return AudioEngine.isAvailable() && pushRaw(x, y, z, tsNanos);
     }
 
     public static double[] snapshot() {
-        return libraryLoaded ? snapshotRaw() : new double[SNAPSHOT_FIELDS];
+        return AudioEngine.isAvailable() ? snapshotRaw() : new double[SNAPSHOT_FIELDS];
     }
 
     /** 返回写入 out 的有效点数，前部不足补 0；库未加载时清零 out 并返回 0。 */
     public static int history(float[] out) {
-        if (libraryLoaded) return historyRaw(out);
+        if (AudioEngine.isAvailable()) return historyRaw(out);
         if (out != null) Arrays.fill(out, 0.0f);
         return 0;
     }

@@ -82,7 +82,7 @@ int main() {
     const auto truncatedWav = MakeTruncatedFormatWav();
     const bool truncatedRejected = !loader.Load(truncatedWav.data(), truncatedWav.size());
 
-    std::printf("Odd RIFF chunk padding: %s\n", oddChunkAccepted ? "PASS" : "FAIL");
+    std::printf("Odd RIFF chunk padding: %s\n", sampleDecoded ? "PASS" : "FAIL");
     std::printf("Truncated fmt chunk rejected: %s\n", truncatedRejected ? "PASS" : "FAIL");
     return sampleDecoded && truncatedRejected ? 0 : 1;
 }

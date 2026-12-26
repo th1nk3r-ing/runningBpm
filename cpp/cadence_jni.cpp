@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <vector>
 
 #include "core/CadenceDetector.hpp"
 
@@ -65,9 +64,18 @@ JNIEXPORT jint JNICALL Java_com_runbeat_audio_CadenceNative_historyRaw(
     const jsize length = env->GetArrayLength(out);
     if (length <= 0) return 0;
     const int capacity = std::min<int>(length, cadence::CadenceDetector::kHistorySize);
-    std::vector<jfloat> buffer(static_cast<std::size_t>(length), 0.0f);
-    const int valid = gDetector.CopyHistory(buffer.data(), capacity);
-    env->SetFloatArrayRegion(out, 0, length, buffer.data());
+    jfloat buf[cadence::CadenceDetector::kHistorySize] = {};
+    const int valid = gDetector.CopyHistory(buf, capacity);
+    env->SetFloatArrayRegion(out, 0, capacity, buf);
+    if (length > capacity) {
+        std::fill_n(buf, cadence::CadenceDetector::kHistorySize, 0.0f);
+        for (jsize offset = capacity; offset < length;
+             offset += cadence::CadenceDetector::kHistorySize) {
+            const jsize chunk = std::min<jsize>(
+                    cadence::CadenceDetector::kHistorySize, length - offset);
+            env->SetFloatArrayRegion(out, offset, chunk, buf);
+        }
+    }
     return valid;
 }
 

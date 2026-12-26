@@ -198,12 +198,15 @@ public class MetronomeService extends Service {
         } else {
             double bpm = intent.getDoubleExtra("bpm", currentBpm);
             boolean paused = intent.getBooleanExtra("paused", currentPaused);
-            currentRunning = intent.getBooleanExtra("running", true);
+            boolean running = intent.getBooleanExtra("running", true);
+            // 仅状态实际变化才视为用户意图清除来电暂停标记；同状态重发（重建/权限回调）保留
+            if (running != currentRunning || paused != currentPaused) {
+                pausedByCall = false;
+            }
+            currentRunning = running;
             currentBpm = bpm;
             currentPaused = paused;
-            // UI 同步一律视为用户意图：清除来电暂停标记
-            pausedByCall = false;
-                persistPlaybackState();
+            persistPlaybackState();
         }
         streamHealthHandler.removeCallbacks(streamHealthRunnable);
         if (currentRunning) streamHealthHandler.postDelayed(streamHealthRunnable, 1000);
@@ -374,7 +377,7 @@ public class MetronomeService extends Service {
             callStateMonitor = new CallStateMonitor(this, new CallStateMonitor.Callback() {
                 @Override
                 public void onCallStarted() {
-                    handleCallStarted();
+                    pauseForInterruption(true);
                 }
 
                 @Override
@@ -386,16 +389,13 @@ public class MetronomeService extends Service {
         callStateMonitor.start();
     }
 
-    private void handleCallStarted() {
-        pauseForInterruption(true);
-    }
-
     /** 通话结束：仅当「因来电而暂停」时自动恢复；用户手动暂停/停止不恢复。 */
     private void handleCallEnded() {
         if (!pausedByCall) return;
         pausedByCall = false;
         if (currentRunning) {
-            boolean resumed = restorePlaybackState(false);
+            AudioEngineRestorer.applyAudioSharingPreference(this);
+            boolean resumed = AudioEngineRestorer.restorePlaybackState(currentBpm, false);
             if (resumed) currentPaused = false;
         }
         persistPlaybackState();
@@ -414,11 +414,6 @@ public class MetronomeService extends Service {
         syncPlaybackGuards();
         updateNotification();
         notifyPlaybackStateChanged();
-    }
-
-    private boolean restorePlaybackState(boolean paused) {
-        AudioEngineRestorer.applyAudioSharingPreference(this);
-        return AudioEngineRestorer.restorePlaybackState(currentBpm, paused);
     }
 
     private void notifyPlaybackStateChanged() {

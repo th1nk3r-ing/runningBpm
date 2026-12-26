@@ -1,7 +1,6 @@
 "status_stopped" = "STOPPED";
 "status_running" = "RUNNING";
 "status_paused" = "PAUSED";
-"label_bpm" = "BPM";
 "label_volume" = "Volume";
 "label_accent" = "Accent";
 "label_timbre" = "Timbre";
@@ -9,9 +8,6 @@
 "btn_start" = "START";
 "btn_pause" = "PAUSE";
 "btn_resume" = "RESUME";
-"msg_locked" = "Locked";
-"msg_unlocked" = "Unlocked";
-"msg_auto_locked" = "Auto Locked";
 "dialog_theme_title" = "Theme Color";
 "dialog_timbre_title" = "Select Timbre";
 "dialog_accent_title" = "Select Accent";
@@ -24,4 +20,3 @@
 "log_on" = "ON";
 "log_off" = "OFF";
 "desc_settings" = "Open settings";
-"app_name" = "RunBeat Pro";

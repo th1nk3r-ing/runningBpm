@@ -23,7 +23,7 @@ final class CadenceStatsDialog {
 
     private CadenceStatsDialog() {}
 
-    static void show(Context context, int accentColor, double fallbackTargetBpm) {
+    static Dialog show(Context context, int accentColor, double fallbackTargetBpm) {
         final Dialog dialog = new Dialog(context);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         final View root = LayoutInflater.from(context).inflate(R.layout.dialog_cadence_stats, null);
@@ -47,7 +47,7 @@ final class CadenceStatsDialog {
         btnClose.setOnClickListener(v -> dialog.dismiss());
 
         final Handler handler = new Handler(Looper.getMainLooper());
-        final float[] history = new float[60];
+        final float[] history = new float[CadenceChartView.HISTORY_POINTS];
         final Runnable refresh = new Runnable() {
             @Override
             public void run() {
@@ -104,6 +104,7 @@ final class CadenceStatsDialog {
         });
         dialog.setOnDismissListener(d -> handler.removeCallbacks(refresh));
         dialog.show();
+        return dialog;
     }
 
     private static String spmText(double spm) {

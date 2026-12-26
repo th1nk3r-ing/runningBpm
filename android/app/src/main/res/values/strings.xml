@@ -23,6 +23,7 @@
     <string name="dialog_bpm_title">精确调整 BPM（0.1）</string>
     <string name="btn_ok">确定</string>
     <string name="btn_cancel">取消</string>
+    <string name="btn_ignore">忽略</string>
     <string name="btn_close">关闭</string>
     <string name="desc_lock">锁定播放控制，防止误触</string>
     <string name="desc_unlock">长按解锁</string>
@@ -52,6 +53,14 @@
         <item>每 2 拍轻音</item>
         <item>每 4 拍重音</item>
         <item>每 4 拍轻音</item>
+    </string-array>
+
+    <string-array name="accent_names">
+        <item>橙焰</item>
+        <item>青电</item>
+        <item>紫脉</item>
+        <item>绿野</item>
+        <item>白月</item>
     </string-array>
 
     <string-array name="timbre_names">

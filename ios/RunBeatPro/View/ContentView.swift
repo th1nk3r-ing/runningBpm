@@ -5,7 +5,7 @@ import Combine
 struct ContentView: View {
     @Environment(AppState.self) private var state
 
-    @State private var timerCancellable: Any? = nil
+    @State private var timerCancellable: AnyCancellable? = nil
     @State private var showSettings = false
 
     var body: some View {
@@ -17,7 +17,7 @@ struct ContentView: View {
                     }
 
                     Divider()
-                        .background(Color(white: 0.15))
+                        .background(Color.sectionDivider)
                         .padding(.bottom, 8)
 
                     BPMDisplayView()
@@ -33,7 +33,7 @@ struct ContentView: View {
                         .padding(.bottom, 12)
 
                     Divider()
-                        .background(Color(white: 0.15))
+                        .background(Color.sectionDivider)
                         .padding(.bottom, 8)
 
                     VolumeRow()
@@ -50,7 +50,6 @@ struct ContentView: View {
         }
         .overlay(alignment: .leading) { edgeSwipeArea }
         .background(Color.background)
-        .preferredColorScheme(.dark)
         .onAppear {
             startTimer()
             setupRemoteCommands()
@@ -92,12 +91,12 @@ struct ContentView: View {
             }
             // 系统没有「其它 App 开始/停止播放」通知，借 1s 计时器低频探测，
             // 及时让出 / 夺回锁屏控制权（幂等、轻量）。
-            state.refreshRemoteControlAvailability()
+            RemoteCommandManager.shared.refreshAvailability()
         }
     }
 
     private func stopTimer() {
-        (timerCancellable as? AnyCancellable)?.cancel()
+        timerCancellable?.cancel()
         timerCancellable = nil
     }
 
@@ -136,6 +135,14 @@ extension Color {
     static let textPrimary = Color.white
     static let textSecondary = Color(white: 0.71)  // #B5B5B5
     static let textTimer = Color(white: 0.88)  // #E0E0E0
-    static let accent = Color(red: 1.0, green: 0.42, blue: 0.21)  // #FF6B35
     static let controlBg = Color(red: 42/255, green: 42/255, blue: 42/255)  // #2A2A2A
+    static let sectionDivider = Color(white: 0.15)
+    static let drawerRowBackground = Color(white: 0.12)
+    static let pickerUnselectedText = Color(white: 0.8)
+}
+
+extension View {
+    func lockedStyle(_ locked: Bool) -> some View {
+        self.disabled(locked).opacity(locked ? 0.6 : 1.0)
+    }
 }

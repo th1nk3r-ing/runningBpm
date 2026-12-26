@@ -12,9 +12,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
     /// 通话结束边沿检测用（响铃 / 接通 / 保持均视为进行中）。
     private var callInProgress = false
 
-    /// 因中断停用了 driver、等待恢复；`.ended` 恢复时清闸。
-    private var suspendedForInterruption = false
-    /// 上述停用是否由通话引起 — 决定「通话结束」兜底路径是否负责恢复。
+    /// 因通话中断停用了 driver、等待恢复 — 决定「通话结束」兜底路径是否负责恢复。
     private var suspendedForCall = false
     /// 通话结束兜底是否已替 `.ended` 完成恢复。若已恢复，迟到的 `.ended` 不得再
     /// 重启 driver —— 保证「单次、幂等」的恢复。
@@ -91,7 +89,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
         AudioEngineBridge.logWarn("AudioSession", message: "media services were reset — reconfiguring")
         // 重置后旧的观察者可能失效：先全部卸载再重装（幂等）。
         removeAudioSessionObservers()
-        AudioEngineBridge.setupLogging()
         configureAudioSession()
         observeAudioSessionEvents()
         // 若正在运行，按新硬件重建 / 重启流（Paused/Idle 时保持不出声）。
@@ -125,8 +122,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
         // 正常情况下 `.ended + shouldResume` 会立即恢复，这里延迟一小段再检查：
         // 仅当 `.ended` 始终未到（挂起标记仍在）时才自行恢复兜底 —— 单次、幂等。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, self.suspendedForCall, self.suspendedForInterruption else { return }
-            self.suspendedForInterruption = false
+            guard let self, self.suspendedForCall else { return }
             self.suspendedForCall = false
             self.fallbackDidResume = true
             AudioEngineBridge.shared().handleAudioInterruptionEndedShouldResume(true)
@@ -152,7 +148,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
                 // 通话中断：不尝试重激活（mixWithOthers 下可能「假成功」而无声），
                 // 直接走既有停流路径，意图保持 Running，待恢复。
                 if wasAudible {
-                    suspendedForInterruption = true
                     suspendedForCall = true
                 }
                 bridge.handleAudioInterruptionBegan()
@@ -163,7 +158,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
                     try AVAudioSession.sharedInstance().setActive(true)
                     AudioEngineBridge.logInfo("AudioSession", message: "interruption began: reactivated, staying in mix")
                 } catch {
-                    suspendedForInterruption = true
                     bridge.handleAudioInterruptionBegan()
                     AudioEngineBridge.logError("AudioSession", message: "interruption began: reactivation failed (\(error.localizedDescription)), driver stopped")
                 }
@@ -179,7 +173,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
             }
             // 中断结束是权威恢复路径；清掉挂起标记，令通话结束兜底不再重复恢复
             // （兜底若已先恢复则此处跳过，避免二次启动 driver）。
-            suspendedForInterruption = false
             suspendedForCall = false
             if shouldResume && fallbackDidResume {
                 fallbackDidResume = false

@@ -111,11 +111,6 @@ private:
         double z1 = 0.0, z2 = 0.0;
 
         void ConfigureBandPass(double sampleRate, double centerHz, double q) noexcept {
-            if (sampleRate <= 0.0 || centerHz <= 0.0 || centerHz >= sampleRate * 0.45 || q <= 0.0) {
-                b0 = 1.0;
-                b1 = b2 = a1 = a2 = 0.0;
-                return;
-            }
             const double w0 = 2.0 * kPi * centerHz / sampleRate;
             const double cosW = std::cos(w0);
             const double alpha = std::sin(w0) / (2.0 * q);
@@ -344,7 +339,6 @@ private:
             AddInterval(dt);
         } else {
             consecutiveOutliers_ = 0;
-            ExpireIfTimedOut(stepNs);
         }
         return true;
     }

@@ -6,7 +6,7 @@ struct VolumeRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(localized("label_volume"))
+            Text(state.localized("label_volume"))
                 .font(.system(size: 13))
                 .foregroundColor(.textSecondary)
                 .frame(width: 56, alignment: .leading)
@@ -26,8 +26,7 @@ struct VolumeRow: View {
                 }
             )
             .tint(state.accentColor)
-            .disabled(state.isLocked)
-            .opacity(state.isLocked ? 0.6 : 1.0)
+            .lockedStyle(state.isLocked)
 
             Button {
                 state.cycleGain()
@@ -43,15 +42,7 @@ struct VolumeRow: View {
                             .background(Color.controlBg.cornerRadius(8))
                     )
             }
-            .disabled(state.isLocked)
-            .opacity(state.isLocked ? 0.6 : 1.0)
+            .lockedStyle(state.isLocked)
         }
-    }
-
-    private func localized(_ key: String) -> String {
-        let table = "Localizable"
-        let path = Bundle.main.path(forResource: state.currentLanguage, ofType: "lproj")
-        let bundle = path.flatMap { Bundle(path: $0) } ?? .main
-        return bundle.localizedString(forKey: key, value: nil, table: table)
     }
 }

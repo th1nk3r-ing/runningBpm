@@ -82,6 +82,7 @@ public:
     void Stop() noexcept {
         state_.store(State::Idle, std::memory_order_release);
         pendingChimeTriggers_.store(0, std::memory_order_relaxed);
+        SampleUpdateScope scope(*this);
         tickPlayer_.Stop();
         tickLoPlayer_.Stop();
         chimePlayer_.Stop();
@@ -215,8 +216,7 @@ public:
         }
 
         const int requestedSampleRate = requestedSampleRate_.load(std::memory_order_relaxed);
-        if (beat::IsValidSampleRate(requestedSampleRate) &&
-            requestedSampleRate != appliedSampleRate_) {
+        if (requestedSampleRate != appliedSampleRate_) {
             clock_.SetSampleRate(requestedSampleRate);
             appliedSampleRate_ = requestedSampleRate;
         }

@@ -79,11 +79,6 @@ static bool LoadWavFromAsset(AAssetManager* mgr, const char* path,
     return ok;
 }
 
-static int CurrentTargetSampleRate() {
-    return (gStreamSampleRate > 0) ? static_cast<int>(gStreamSampleRate)
-                                   : beat::kDefaultSampleRate;
-}
-
 /** 两个加载入口的公共实现：tickHi 必须成功，tickLo 缺失/失败复用强拍，chime 可跳过。 */
 struct SampleLoadResult {
     bool hiOk;
@@ -96,7 +91,7 @@ static SampleLoadResult LoadSamplesIntoEngine(AAssetManager* mgr, const char* ti
     SampleLoadResult result{false, false, false};
     if (!mgr || tickHiPath == nullptr || tickHiPath[0] == '\0') return result;
 
-    const int targetRate = CurrentTargetSampleRate();
+    const int targetRate = gStreamSampleRate;
     std::vector<float> hiSamples;
     result.hiOk = LoadWavFromAsset(mgr, tickHiPath, hiSamples, targetRate)
                   && !hiSamples.empty();
@@ -304,12 +299,6 @@ static void CloseStream() {
     }
 }
 
-static bool IsStreamStarted() {
-    if (gStream == nullptr) return false;
-    const aaudio_stream_state_t state = AAudioStream_getState(gStream);
-    return state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING;
-}
-
 /** 幂等启动：已 STARTED/STARTING 时直接成功，避免重复 requestStart 触发 INVALID_STATE 拆流。 */
 static bool EnsureStreamStarted() {
     if (gStream == nullptr) return false;
@@ -335,7 +324,12 @@ static bool EnsureStreamStarted() {
 
 static void RequestStreamPause() {
     if (gStream == nullptr) return;
-    if (!IsStreamStarted() && AAudioStream_getState(gStream) != AAUDIO_STREAM_STATE_PAUSING) return;
+    const aaudio_stream_state_t state = AAudioStream_getState(gStream);
+    if (state != AAUDIO_STREAM_STATE_STARTED &&
+        state != AAUDIO_STREAM_STATE_STARTING &&
+        state != AAUDIO_STREAM_STATE_PAUSING) {
+        return;
+    }
     const aaudio_result_t r = AAudioStream_requestPause(gStream);
     if (r != AAUDIO_OK) beat::log::Get(kLogTag)->error("requestPause failed: {}", r);
 }
@@ -593,46 +587,4 @@ Java_com_runbeat_audio_AudioEngine_nativeDestroyRaw(JNIEnv* /*env*/, jclass /*cl
     gUseAssetSamples = false;
     gStreamError.store(false, std::memory_order_relaxed);
     gNativeInitialized.store(false, std::memory_order_release);
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_runbeat_audio_Logx_nativeInitLoggingRaw(
-        JNIEnv* env, jclass /*clazz*/, jstring logDir, jboolean fileEnabled) {
-    std::string dir;
-    if (logDir != nullptr) {
-        const char* chars = env->GetStringUTFChars(logDir, nullptr);
-        if (chars != nullptr) {
-            dir = chars;
-            env->ReleaseStringUTFChars(logDir, chars);
-        }
-    }
-    beat::log::Init({dir, spdlog::level::trace, std::size_t(4) << 20, 2,
-                     fileEnabled == JNI_TRUE});
-    return JNI_TRUE;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_runbeat_audio_Logx_nativeLogRaw(
-        JNIEnv* env, jclass /*clazz*/, jint level, jstring tag, jstring message) {
-    if (tag == nullptr || message == nullptr) return;
-    // Logx 的等级常量与 spdlog 枚举同序（trace=0 … critical=5）
-    const int clamped = level < 0 ? 0 : (level > 5 ? 5 : level);
-    const auto lvl = static_cast<spdlog::level::level_enum>(clamped);
-    const char* tagChars = env->GetStringUTFChars(tag, nullptr);
-    const char* msgChars = env->GetStringUTFChars(message, nullptr);
-    if (tagChars != nullptr && msgChars != nullptr) {
-        beat::log::Get(tagChars)->log(lvl, "{}", msgChars);
-    }
-    if (msgChars != nullptr) env->ReleaseStringUTFChars(message, msgChars);
-    if (tagChars != nullptr) env->ReleaseStringUTFChars(tag, tagChars);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_runbeat_audio_Logx_nativeSetFileLoggingRaw(
-        JNIEnv* /*env*/, jclass /*clazz*/, jboolean enabled) {
-    beat::log::SetFileEnabled(enabled == JNI_TRUE);
-}
-
-extern "C" JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* /*vm*/, void* /*reserved*/) {
-    beat::log::Shutdown();
 }

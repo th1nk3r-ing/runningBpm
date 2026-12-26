@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <vector>
@@ -83,20 +84,15 @@ public:
             samples_ = Resample(samples_, sampleRate, targetSampleRate);
         }
 
-        sampleRate_ = (targetSampleRate > 0) ? targetSampleRate : sampleRate;
         return true;
     }
 
     [[nodiscard]] const std::vector<float>& GetSamples() const { return samples_; }
-    [[nodiscard]] int GetSampleRate() const { return sampleRate_; }
 
-    /** 非正采样率：debug 由 assert 拦截，release 原样返回，避免 ratio 为负/0/inf/NaN 导致 outLen 巨大或为 0。 */
+    /** 前置条件：inRate > 0 且 outRate > 0（debug 由 assert 校验）。 */
     static std::vector<float> Resample(
             const std::vector<float>& input, int inRate, int outRate) {
-        if (inRate <= 0 || outRate <= 0) {
-            assert(inRate > 0 && outRate > 0 && "Resample requires positive sample rates");
-            return input;
-        }
+        assert(inRate > 0 && outRate > 0 && "Resample requires positive sample rates");
         if (inRate == outRate) return input;
 
         double ratio = static_cast<double>(inRate) / outRate;
@@ -121,7 +117,6 @@ public:
 private:
     void Reset() {
         samples_.clear();
-        sampleRate_ = 0;
     }
 
     static uint32_t Read32(const uint8_t* data, size_t pos) {
@@ -137,56 +132,9 @@ private:
     }
 
     std::vector<float> samples_;
-    int sampleRate_ = 0;
 };
 
 struct WavGenerator {
-    static std::vector<uint8_t> Generate(const std::vector<float>& samples,
-                                          int sampleRate) {
-        std::vector<int16_t> pcm(samples.size());
-        for (size_t i = 0; i < samples.size(); ++i) {
-            float s = std::max(-1.0f, std::min(1.0f, samples[i]));
-            pcm[i] = static_cast<int16_t>(s * 32767.0f);
-        }
-
-        uint32_t dataSize = static_cast<uint32_t>(pcm.size() * 2);
-        uint32_t fileSize = 36 + dataSize;
-
-        std::vector<uint8_t> wav(44 + dataSize);
-        size_t pos = 0;
-
-        auto write32 = [&](uint32_t v) {
-            wav[pos++] = static_cast<uint8_t>(v);
-            wav[pos++] = static_cast<uint8_t>(v >> 8);
-            wav[pos++] = static_cast<uint8_t>(v >> 16);
-            wav[pos++] = static_cast<uint8_t>(v >> 24);
-        };
-        auto write16 = [&](uint16_t v) {
-            wav[pos++] = static_cast<uint8_t>(v);
-            wav[pos++] = static_cast<uint8_t>(v >> 8);
-        };
-
-        write32(0x46464952); // "RIFF"
-        write32(fileSize);
-        write32(0x45564157); // "WAVE"
-        write32(0x20746D66); // "fmt "
-        write32(16);         // chunk size
-        write16(1);          // PCM
-        write16(1);          // mono
-        write32(sampleRate);
-        write32(sampleRate * 2); // byte rate
-        write16(2);              // block align
-        write16(16);             // bits per sample
-        write32(0x61746164); // "data"
-        write32(dataSize);
-
-        for (size_t i = 0; i < pcm.size(); ++i) {
-            write16(static_cast<uint16_t>(pcm[i]));
-        }
-
-        return wav;
-    }
-
     /** 生成"塑料/木块"click：淡入淡出抑制边界突变与截断咔声，裁剪以免默认增益下触及硬限幅。 */
     static std::vector<float> MakeWoodTick(int sampleRate, bool accent) noexcept {
         const float durationSec = accent ? 0.045f : 0.030f;

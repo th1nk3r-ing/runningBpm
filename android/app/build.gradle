@@ -22,6 +22,8 @@ if (releaseStoreFilePath && !releaseSigningConfigured) {
     throw new GradleException('RUNBEAT_RELEASE_STORE_FILE requires all RUNBEAT_RELEASE_* signing values.')
 }
 
+def gitCommit = getGitCommit()
+
 android {
     namespace 'com.runbeat.pro'
     compileSdk 34
@@ -35,7 +37,7 @@ android {
         versionCode releaseVersionCode
         versionName "1.0"
         buildConfigField "String", "BUILD_TIME", "\"${new Date().format('yyyy-MM-dd HH:mm:ss')}\""
-        buildConfigField "String", "GIT_COMMIT", "\"${getGitCommit()}\""
+        buildConfigField "String", "GIT_COMMIT", "\"${gitCommit}\""
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a'
         }
@@ -66,7 +68,7 @@ android {
         variant.outputs.configureEach {
             def unsignedSuffix = variant.buildType.name == 'release' && !releaseSigningConfigured
                     ? '-unsigned' : ''
-            outputFileName = "RunBeatPro-v${defaultConfig.versionName}-${getGitCommit()}-${variant.buildType.name}${unsignedSuffix}.apk"
+            outputFileName = "RunBeatPro-v${defaultConfig.versionName}-${gitCommit}-${variant.buildType.name}${unsignedSuffix}.apk"
         }
     }
 

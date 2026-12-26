@@ -5,42 +5,16 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdint>
-#include <fstream>
+#include <string>
 #include <thread>
 #include <vector>
 
 
-struct WavHeader {
-    char riff[4] = {'R', 'I', 'F', 'F'};
-    uint32_t fileSize;
-    char wave[4] = {'W', 'A', 'V', 'E'};
-    char fmtId[4] = {'f', 'm', 't', ' '};
-    uint32_t fmtSize = 16;
-    uint16_t audioFormat = 3;  // IEEE float
-    uint16_t numChannels = 1;
-    uint32_t sampleRate;
-    uint32_t byteRate;
-    uint16_t blockAlign;
-    uint16_t bitsPerSample = 32;
-    char dataId[4] = {'d', 'a', 't', 'a'};
-    uint32_t dataSize;
-};
-
-bool WriteWav(const std::string& path, const float* samples, size_t numSamples,
-              int sampleRate) {
-    std::ofstream f(path, std::ios::binary);
-    if (!f) return false;
-
-    WavHeader hdr;
-    hdr.sampleRate = static_cast<uint32_t>(sampleRate);
-    hdr.byteRate = static_cast<uint32_t>(sampleRate * sizeof(float));
-    hdr.blockAlign = sizeof(float);
-    hdr.dataSize = static_cast<uint32_t>(numSamples * sizeof(float));
-    hdr.fileSize = hdr.dataSize + sizeof(WavHeader) - 8;
-
-    f.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-    f.write(reinterpret_cast<const char*>(samples), hdr.dataSize);
-    return true;
+int FirstSignalFrame(const std::vector<float>& audio) {
+    for (size_t i = 0; i < audio.size(); ++i) {
+        if (audio[i] != 0.0f) return static_cast<int>(i);
+    }
+    return -1;
 }
 
 
@@ -132,23 +106,16 @@ bool TestDeferredClockUpdates() {
     engine.SetTickVolume(1.0);
     engine.SetSampleRate(24000);
 
-    auto firstSignalFrame = [](const std::vector<float>& audio) {
-        for (size_t i = 0; i < audio.size(); ++i) {
-            if (audio[i] != 0.0f) return static_cast<int>(i);
-        }
-        return -1;
-    };
-
     std::vector<float> firstBeat(24000, 0.0f);
     engine.Start(60.0);
     engine.OnAudioCallback(firstBeat.data(), static_cast<int>(firstBeat.size()));
-    const int firstStartFrame = firstSignalFrame(firstBeat);
+    const int firstStartFrame = FirstSignalFrame(firstBeat);
 
     engine.Stop();
     std::vector<float> restartedBeat(12000, 0.0f);
     engine.Start(120.0);
     engine.OnAudioCallback(restartedBeat.data(), static_cast<int>(restartedBeat.size()));
-    const int restartFrame = firstSignalFrame(restartedBeat);
+    const int restartFrame = FirstSignalFrame(restartedBeat);
     engine.Stop();
 
     const bool passed = firstStartFrame == 23999 && restartFrame == 11999;
@@ -208,13 +175,7 @@ bool TestConcurrentClockControl() {
     engine.Start(60.0);
     std::vector<float> finalBeat(24000, 0.0f);
     engine.OnAudioCallback(finalBeat.data(), static_cast<int>(finalBeat.size()));
-    int firstTick = -1;
-    for (size_t i = 0; i < finalBeat.size(); ++i) {
-        if (finalBeat[i] != 0.0f) {
-            firstTick = static_cast<int>(i);
-            break;
-        }
-    }
+    const int firstTick = FirstSignalFrame(finalBeat);
     engine.Stop();
 
     const bool finalSettingsApplied = firstTick == 23999;
@@ -329,11 +290,6 @@ int main() {
 
     engine.Stop();
 
-    std::string wavPath = "/tmp/runbeat_engine_test.wav";
-    if (WriteWav(wavPath, audio.data(), kNumFrames, kSampleRate)) {
-        printf("WAV written: %s\n", wavPath.c_str());
-    }
-
     auto analysis = AnalyzeTicks(audio.data(), kNumFrames, kSampleRate, kBPM);
 
     printf("\n--- Tick Analysis ---\n");
@@ -362,8 +318,8 @@ int main() {
     printf("Max jitter: %.4f samples (< 2: %s)\n",
            analysis.maxJitter, jitterOk ? "PASS" : "FAIL");
 
-    printf("\n=== %s ===\n",
-           (countOk && jitterOk && clockUpdatesOk && concurrentClockControlOk && pauseDropsChimeOk)
-               ? "ALL PASS" : "FAILURES DETECTED");
-    return (countOk && jitterOk && clockUpdatesOk && concurrentClockControlOk && pauseDropsChimeOk) ? 0 : 1;
+    const bool allPass = countOk && jitterOk && clockUpdatesOk &&
+                         concurrentClockControlOk && pauseDropsChimeOk && accentPatternOk;
+    printf("\n=== %s ===\n", allPass ? "ALL PASS" : "FAILURES DETECTED");
+    return allPass ? 0 : 1;
 }

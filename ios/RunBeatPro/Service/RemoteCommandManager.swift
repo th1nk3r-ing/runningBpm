@@ -31,10 +31,6 @@ final class RemoteCommandManager {
         setupCommands()
     }
 
-    deinit {
-        stopAvailabilityTimer()
-    }
-
     // MARK: - Setup
 
     /// - Parameters:
@@ -93,12 +89,6 @@ final class RemoteCommandManager {
         }
         timer.resume()
         availabilityTimer = timer
-    }
-
-    private func stopAvailabilityTimer() {
-        availabilityTimer?.setEventHandler {}
-        availabilityTimer?.cancel()
-        availabilityTimer = nil
     }
 
     // MARK: - Ownership（控制权归属）

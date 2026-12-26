@@ -45,7 +45,7 @@ struct SettingsDrawer: View {
     private var panel: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Text(localized("settings_title"))
+                Text(state.localized("settings_title"))
                     .font(.system(size: 20, weight: .bold))
                     .foregroundColor(.textPrimary)
 
@@ -151,38 +151,24 @@ struct SettingsDrawer: View {
             HStack(spacing: 0) {
                 rowLabel("label_log_to_file")
                 Spacer()
-                Text(state.logToFile ? localized("log_on") : localized("log_off"))
+                Text(state.logToFile ? state.localized("log_on") : state.localized("log_off"))
                     .font(.system(size: 13, weight: .bold))
                     .foregroundColor(state.logToFile ? state.accentColor : .textSecondary)
             }
         }
         .toggleStyle(.switch)
         .tint(state.accentColor)
-        .accessibilityLabel(localized("label_log_to_file"))
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity)
-        .frame(height: 52)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(state.accentColor.opacity(0.3), lineWidth: 1)
-                .background(Color(white: 0.12).cornerRadius(10))
-        )
+        .accessibilityLabel(state.localized("label_log_to_file"))
+        .settingsRowCard(accent: state.accentColor)
     }
 
     private func rowContainer<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         HStack(spacing: 0) { content() }
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(state.accentColor.opacity(0.3), lineWidth: 1)
-                    .background(Color(white: 0.12).cornerRadius(10))
-            )
+            .settingsRowCard(accent: state.accentColor)
     }
 
     private func sectionTitle(_ key: String) -> some View {
-        Text(localized(key))
+        Text(state.localized(key))
             .font(.system(size: 12))
             .foregroundColor(.textSecondary)
             .tracking(1)
@@ -190,7 +176,7 @@ struct SettingsDrawer: View {
     }
 
     private func rowLabel(_ key: String) -> some View {
-        Text(localized(key))
+        Text(state.localized(key))
             .font(.system(size: 14))
             .foregroundColor(.textSecondary)
     }
@@ -237,11 +223,18 @@ struct SettingsDrawer: View {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "v\(version) (\(build))"
     }
+}
 
-    private func localized(_ key: String) -> String {
-        let table = "Localizable"
-        let path = Bundle.main.path(forResource: state.currentLanguage, ofType: "lproj")
-        let bundle = path.flatMap { Bundle(path: $0) } ?? .main
-        return bundle.localizedString(forKey: key, value: nil, table: table)
+private extension View {
+    func settingsRowCard(accent: Color) -> some View {
+        self
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(accent.opacity(0.3), lineWidth: 1)
+                    .background(Color.drawerRowBackground.cornerRadius(10))
+            )
     }
 }

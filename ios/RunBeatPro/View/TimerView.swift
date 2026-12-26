@@ -29,8 +29,7 @@ struct TimerView: View {
                                 .background(Color.controlBg.cornerRadius(8))
                         )
                 }
-                .disabled(state.isLocked)
-                .opacity(state.isLocked ? 0.6 : 1.0)
+                .lockedStyle(state.isLocked)
             } else {
                 Spacer()
                     .frame(width: 44)

@@ -5,6 +5,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -68,6 +69,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvStatus;
     private TextView btnRestart;
     private Button btnLock;
+    private View lockRing;
     private ProgressBar unlockProgress;
     private TextView tvTimer;
     private TextView tvPrimaryValue;
@@ -95,11 +97,14 @@ public class MainActivity extends AppCompatActivity {
     private CadenceRingView cadenceRing;
     private TextView tvSteps;
     private TextView btnStats;
+    private Dialog statsDialog;
 
     private static final String TAG_UI = "RunBeat-UI";
     private static final double MIN_BPM = 120.0;
     private static final double MAX_BPM = 220.0;
     private static final int BPM_STEPS_PER_UNIT = 10;
+    private static final float VALUE_TEXT_SIZE_LARGE_SP = 62f;
+    private static final float VALUE_TEXT_SIZE_SMALL_SP = 40f;
 
     private double bpm = 180.0;
     private boolean isRunning = false;
@@ -129,9 +134,6 @@ public class MainActivity extends AppCompatActivity {
         0xFF4CAF50,
         0xFFE0E0E0,
     };
-    private static final String[] ACCENT_NAMES_ZH = {"橙焰", "青电", "紫脉", "绿野", "白月"};
-    private static final String[] ACCENT_NAMES_EN = {"Flame", "Cyan", "Purple", "Green", "White"};
-
     private final Handler timerHandler = new Handler(Looper.getMainLooper());
     private final Runnable timerRunnable = new Runnable() {
         @Override
@@ -269,9 +271,10 @@ public class MainActivity extends AppCompatActivity {
             }
             updateUI();
             updateServiceNotification();
+            if (isRunning && !isPaused && !isLocked) scheduleAutoLock();
         }
 
-        checkBatteryOptimization();
+        if (savedInstanceState == null) checkBatteryOptimization();
         restoringUi = false;
     }
 
@@ -301,6 +304,10 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (statsDialog != null) {
+            statsDialog.dismiss();
+            statsDialog = null;
+        }
         MetronomeService.removePlaybackStateListener(serviceStateListener);
         timerHandler.removeCallbacks(timerRunnable);
         bpmHoldHandler.removeCallbacksAndMessages(null);
@@ -329,6 +336,7 @@ public class MainActivity extends AppCompatActivity {
         tvStatus = findViewById(R.id.tvStatus);
         btnRestart = findViewById(R.id.btnRestart);
         btnLock = findViewById(R.id.btnLock);
+        lockRing = findViewById(R.id.lockRing);
         unlockProgress = findViewById(R.id.unlockProgress);
         tvTimer = findViewById(R.id.tvTimer);
         tvPrimaryValue = findViewById(R.id.tvPrimaryValue);
@@ -402,8 +410,8 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        btnSettings.setOnClickListener(v -> openSettings());
-        btnCloseSettings.setOnClickListener(v -> closeSettings());
+        btnSettings.setOnClickListener(v -> drawerLayout.openDrawer(GravityCompat.START));
+        btnCloseSettings.setOnClickListener(v -> drawerLayout.closeDrawer(GravityCompat.START));
         drawerLang.setOnClickListener(v -> toggleLanguage());
         drawerTheme.setOnClickListener(v -> showThemeDialog());
         drawerAccent.setOnClickListener(v -> showAccentDialog());
@@ -451,20 +459,13 @@ public class MainActivity extends AppCompatActivity {
 
         btnStats.setOnClickListener(v -> {
             Logx.i(TAG_UI, "stats");
-            CadenceStatsDialog.show(this, ACCENT_COLORS[accentColorIndex], bpm);
+            if (statsDialog != null) statsDialog.dismiss();
+            statsDialog = CadenceStatsDialog.show(this, ACCENT_COLORS[accentColorIndex], bpm);
         });
 
         btnRestart.setOnClickListener(v -> restartMetronome());
     }
 
-
-    private void openSettings() {
-        drawerLayout.openDrawer(GravityCompat.START);
-    }
-
-    private void closeSettings() {
-        drawerLayout.closeDrawer(GravityCompat.START);
-    }
 
     private void updateLanguageRow() {
         boolean isZh = prefsManager.getLanguage().equals("zh");
@@ -480,8 +481,6 @@ public class MainActivity extends AppCompatActivity {
 
 
     private void applyGainLevel() {
-        if (gainLevel < 1) gainLevel = 1;
-        if (gainLevel > 3) gainLevel = 3;
         AudioEngine.nativeSetOutputGain((double) gainLevel);
         btnGain.setText("x" + gainLevel);
         if (!restoringUi) Logx.i(TAG_UI, "gain=x" + gainLevel);
@@ -501,7 +500,6 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void applyAccentMode(int mode) {
-        if (mode < 0 || mode > 5) return;
         accentMode = mode;
         AudioEngine.nativeSetAccentMode(mode);
         String[] names = getResources().getStringArray(R.array.accent_mode_names);
@@ -623,7 +621,6 @@ public class MainActivity extends AppCompatActivity {
         bpm = clampBpm(newBpm);
         AudioEngine.nativeSetBpm(bpm);
         CadenceNative.setTarget(bpm);
-        updateBpmDisplay();
         updateCadenceUi();
         animateBpmChange();
         // 长按连发期间不逐次打点，停手时由 stopBpmRepeat 记一条
@@ -631,7 +628,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String bpmText() {
-        return String.format(Locale.US, "%.1f", bpm);
+        return formatBpm(bpm);
+    }
+
+    private static String formatBpm(double v) {
+        return String.format(Locale.US, "%.1f", v);
     }
 
     /** 量化到 0.1，避免浮点尾巴。 */
@@ -639,6 +640,10 @@ public class MainActivity extends AppCompatActivity {
         if (Double.isNaN(value) || Double.isInfinite(value)) return 180.0;
         double clamped = Math.max(MIN_BPM, Math.min(MAX_BPM, value));
         return Math.round(clamped * BPM_STEPS_PER_UNIT) / (double) BPM_STEPS_PER_UNIT;
+    }
+
+    private static double bpmFromProgress(int p) {
+        return MIN_BPM + p / (double) BPM_STEPS_PER_UNIT;
     }
 
     private void showBpmDialog() {
@@ -651,7 +656,7 @@ public class MainActivity extends AppCompatActivity {
         valueView.setTextSize(32);
         valueView.setGravity(Gravity.CENTER);
         valueView.setTextColor(ACCENT_COLORS[accentColorIndex]);
-        valueView.setText(String.format(Locale.US, "%.1f", bpm));
+        valueView.setText(formatBpm(bpm));
         box.addView(valueView);
 
         SeekBar seek = new SeekBar(this);
@@ -664,8 +669,8 @@ public class MainActivity extends AppCompatActivity {
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                double value = MIN_BPM + progress / (double) BPM_STEPS_PER_UNIT;
-                valueView.setText(String.format(Locale.US, "%.1f", value));
+                double value = bpmFromProgress(progress);
+                valueView.setText(formatBpm(value));
                 if (fromUser) sb.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
             @Override public void onStartTrackingTouch(SeekBar sb) {}
@@ -676,7 +681,7 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle(R.string.dialog_bpm_title)
                 .setView(box)
                 .setPositiveButton(R.string.btn_ok, (d, w) -> {
-                    applyBpm(MIN_BPM + seek.getProgress() / (double) BPM_STEPS_PER_UNIT);
+                    applyBpm(bpmFromProgress(seek.getProgress()));
                     scheduleBpmSave();
                     updateServiceNotification();
                 })
@@ -814,13 +819,7 @@ public class MainActivity extends AppCompatActivity {
         updateUI();
 
         // Paused 时服务继续运行以便快速 Resume；真正结束走 stopPlayback()
-        if (isRunning) {
-            Intent svcIntent = new Intent(this, MetronomeService.class);
-            svcIntent.putExtra("bpm", bpm);
-            svcIntent.putExtra("paused", isPaused);
-            svcIntent.putExtra("running", isRunning);
-            startService(svcIntent);
-        }
+        updateServiceNotification();
     }
 
     private void stopPlayback() {
@@ -846,7 +845,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     public void onBackPressed() {
         if (drawerLayout.isDrawerOpen(GravityCompat.START)) {
-            closeSettings();
+            drawerLayout.closeDrawer(GravityCompat.START);
             return;
         }
         if (isRunning) {
@@ -893,7 +892,6 @@ public class MainActivity extends AppCompatActivity {
 
     /** 惰性申请 READ_PHONE_STATE；已授予时确保 Service 已注册监听。 */
     private void maybeRequestPhonePermission() {
-        if (phonePermissionLauncher == null) return;
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE)
                 == PackageManager.PERMISSION_GRANTED) {
             MetronomeService.onPhonePermissionGranted();
@@ -907,7 +905,6 @@ public class MainActivity extends AppCompatActivity {
     /** Android 13+ 通知需 POST_NOTIFICATIONS，否则被抑制且无法回到 App。 */
     private void maybeRequestNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
-        if (notificationPermissionLauncher == null) return;
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 == PackageManager.PERMISSION_GRANTED) {
             return;
@@ -962,14 +959,13 @@ public class MainActivity extends AppCompatActivity {
                             // 部分定制 ROM 不支持此 Intent，静默忽略
                         }
                     })
-                    .setNegativeButton("忽略", null)
+                    .setNegativeButton(R.string.btn_ignore, null)
                     .show();
         }
     }
 
 
     private void updateUI() {
-        updateBpmDisplay();
         updateTimerDisplay();
         updateStatusDisplay();
         updateLockState();
@@ -988,8 +984,6 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateCadenceUi() {
-        if (cadenceRing == null || tvPrimaryValue == null) return;
-
         final double[] snapshot = CadenceNative.snapshot();
         final double cadence = snapshot[CadenceNative.CADENCE];
         final boolean tracking = snapshot[CadenceNative.TRACKING] != 0;
@@ -1010,7 +1004,7 @@ public class MainActivity extends AppCompatActivity {
 
         final int accent = ACCENT_COLORS[accentColorIndex];
         final int secondary = ContextCompat.getColor(this, R.color.textSecondary);
-        final String targetText = String.format(Locale.US, "%.1f", bpm);
+        final String targetText = formatBpm(bpm);
         final boolean idle = mode == CadenceRingView.Mode.IDLE;
         final boolean paused = mode == CadenceRingView.Mode.PAUSED;
 
@@ -1019,7 +1013,8 @@ public class MainActivity extends AppCompatActivity {
         tvTargetValue.setText(targetText);
 
         if (idle) {
-            tvPrimaryValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, isWholeBpm() ? 62f : 40f);
+            tvPrimaryValue.setTextSize(TypedValue.COMPLEX_UNIT_SP,
+                    isWholeBpm() ? VALUE_TEXT_SIZE_LARGE_SP : VALUE_TEXT_SIZE_SMALL_SP);
             tvPrimaryValue.setText(idleBpmText());
             tvPrimaryValue.setTextColor(accent);
             tvCadenceStatus.setText(R.string.msg_start_for_cadence);
@@ -1034,7 +1029,8 @@ public class MainActivity extends AppCompatActivity {
                 valueText = "–";
             }
             final boolean hasValue = !"–".equals(valueText);
-            tvPrimaryValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, hasValue ? 62f : 40f);
+            tvPrimaryValue.setTextSize(TypedValue.COMPLEX_UNIT_SP,
+                    hasValue ? VALUE_TEXT_SIZE_LARGE_SP : VALUE_TEXT_SIZE_SMALL_SP);
             tvPrimaryValue.setText(valueText);
             tvPrimaryValue.setTextColor(!hasValue || paused ? secondary : accent);
             tvTargetValue.setTextColor(paused ? secondary : targetValueColor);
@@ -1064,23 +1060,11 @@ public class MainActivity extends AppCompatActivity {
                 String.format(Locale.getDefault(), "%,d", (long) snapshot[CadenceNative.STEPS])));
     }
 
-    private String signedDelta(double delta) {
-        return String.format(Locale.US, "%+d", Math.round(delta));
-    }
-
     private int deltaColor(double delta) {
         final double abs = Math.abs(delta);
         if (abs <= 3.0) return ACCENT_COLORS[accentColorIndex];
         if (abs <= 6.0) return ContextCompat.getColor(this, R.color.cadence_warn);
         return ContextCompat.getColor(this, R.color.cadence_bad);
-    }
-
-    private void updateBpmDisplay() {
-        tvTargetValue.setText(bpmText());
-        if (!isRunning) {
-            tvPrimaryValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, isWholeBpm() ? 62f : 40f);
-            tvPrimaryValue.setText(idleBpmText());
-        }
     }
 
     private boolean isWholeBpm() {
@@ -1091,7 +1075,7 @@ public class MainActivity extends AppCompatActivity {
     private String idleBpmText() {
         return isWholeBpm()
                 ? String.valueOf(Math.round(bpm))
-                : String.format(Locale.US, "%.1f", bpm);
+                : formatBpm(bpm);
     }
 
     private void updateTimerDisplay() {
@@ -1120,6 +1104,7 @@ public class MainActivity extends AppCompatActivity {
 
 
     private void showThemeDialog() {
+        final String[] names = getResources().getStringArray(R.array.accent_names);
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle(R.string.dialog_theme_title);
         b.setSingleChoiceItems(
@@ -1143,8 +1128,7 @@ public class MainActivity extends AppCompatActivity {
                     circle.setBackground(d);
                     row.addView(circle);
                     TextView tv = new TextView(MainActivity.this);
-                    boolean isEn = getResources().getConfiguration().getLocales().get(0).getLanguage().equals("en");
-                    tv.setText(isEn ? ACCENT_NAMES_EN[pos] : ACCENT_NAMES_ZH[pos]);
+                    tv.setText(names[pos]);
                     tv.setTextColor(pos == accentColorIndex ? ACCENT_COLORS[pos] : 0xFFCCCCCC);
                     tv.setTextSize(16);
                     row.addView(tv);
@@ -1159,7 +1143,7 @@ public class MainActivity extends AppCompatActivity {
                 dialog.dismiss();
             }
         );
-        b.setNegativeButton("取消", null);
+        b.setNegativeButton(R.string.btn_cancel, null);
         b.show();
     }
 
@@ -1168,9 +1152,14 @@ public class MainActivity extends AppCompatActivity {
         circleBg.setShape(GradientDrawable.OVAL);
         circleBg.setColor(color);
         btnThemeColor.setBackground(circleBg);
-        boolean isEn = getResources().getConfiguration().getLocales().get(0).getLanguage().equals("en");
-        tvThemeName.setText(isEn ? ACCENT_NAMES_EN[accentColorIndex] : ACCENT_NAMES_ZH[accentColorIndex]);
+        String[] names = getResources().getStringArray(R.array.accent_names);
+        tvThemeName.setText(names[accentColorIndex]);
         tvThemeName.setTextColor(color);
+        GradientDrawable lockRingBg = new GradientDrawable();
+        lockRingBg.setShape(GradientDrawable.OVAL);
+        lockRingBg.setColor(0xFF2A2A2A);
+        lockRingBg.setStroke(dpToPx(2), color);
+        lockRing.setBackground(lockRingBg);
         for (Button btn : new Button[]{btnBpmMinus5, btnBpmMinus1, btnBpmPlus1, btnBpmPlus5}) {
             btn.setBackground(makeBpmRippleBg(color));
         }
@@ -1254,7 +1243,7 @@ public class MainActivity extends AppCompatActivity {
     private android.graphics.drawable.Drawable makeTimbreRowBg(int accent) {
         GradientDrawable content = new GradientDrawable();
         content.setShape(GradientDrawable.RECTANGLE);
-        content.setColor(0xFF1E1E1E);
+        content.setColor(ContextCompat.getColor(this, R.color.cardBackground));
         content.setCornerRadius(dpToPx(10));
         content.setStroke(dpToPx(1), accent);
         int ripple = Color.argb(68, Color.red(accent), Color.green(accent), Color.blue(accent));

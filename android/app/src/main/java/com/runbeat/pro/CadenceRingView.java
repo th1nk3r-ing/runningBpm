@@ -18,8 +18,6 @@ public final class CadenceRingView extends View {
 
     private static final float START_ANGLE = 135f;
     private static final float SWEEP_ANGLE = 270f;
-    private static final float MIN_SPM = 150f;
-    private static final float MAX_SPM = 210f;
     private static final int TRACK_COLOR = 0xFF2A2A2A;
     private static final int INACTIVE_COLOR = 0xFF4A4A4A;
 
@@ -28,6 +26,7 @@ public final class CadenceRingView extends View {
     private final Paint tickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
     private final float density;
+    private final float strokeWidth;
 
     private Mode mode = Mode.IDLE;
     private float cadenceSpm;
@@ -41,15 +40,15 @@ public final class CadenceRingView extends View {
     public CadenceRingView(Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
         density = getResources().getDisplayMetrics().density;
-        float stroke = 10f * density;
+        strokeWidth = 10f * density;
 
         trackPaint.setStyle(Paint.Style.STROKE);
-        trackPaint.setStrokeWidth(stroke);
+        trackPaint.setStrokeWidth(strokeWidth);
         trackPaint.setStrokeCap(Paint.Cap.ROUND);
         trackPaint.setColor(TRACK_COLOR);
 
         progressPaint.setStyle(Paint.Style.STROKE);
-        progressPaint.setStrokeWidth(stroke);
+        progressPaint.setStrokeWidth(strokeWidth);
         progressPaint.setStrokeCap(Paint.Cap.ROUND);
 
         tickPaint.setStyle(Paint.Style.STROKE);
@@ -108,12 +107,11 @@ public final class CadenceRingView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
 
-        final float stroke = 10f * density;
         final float size = Math.min(getWidth() - getPaddingLeft() - getPaddingRight(),
                 getHeight() - getPaddingTop() - getPaddingBottom());
-        if (size <= stroke) return;
+        if (size <= strokeWidth) return;
 
-        final float radius = (size - stroke) / 2f;
+        final float radius = (size - strokeWidth) / 2f;
         final float centerX = getWidth() / 2f;
         final float centerY = getHeight() / 2f;
         oval.set(centerX - radius, centerY - radius, centerX + radius, centerY + radius);
@@ -121,14 +119,16 @@ public final class CadenceRingView extends View {
         canvas.drawArc(oval, START_ANGLE, SWEEP_ANGLE, false, trackPaint);
 
         if (mode == Mode.TRACKING || mode == Mode.PAUSED) {
-            final float progress = clamp01((cadenceSpm - MIN_SPM) / (MAX_SPM - MIN_SPM));
+            final float progress = clamp01((cadenceSpm - CadenceChartView.BASE_MIN)
+                    / (CadenceChartView.BASE_MAX - CadenceChartView.BASE_MIN));
             if (progress > 0.001f) {
                 progressPaint.setColor(mode == Mode.PAUSED ? INACTIVE_COLOR : accentColor);
                 canvas.drawArc(oval, START_ANGLE, SWEEP_ANGLE * progress, false, progressPaint);
             }
         }
 
-        final float targetProgress = clamp01((displayedTarget - MIN_SPM) / (MAX_SPM - MIN_SPM));
+        final float targetProgress = clamp01((displayedTarget - CadenceChartView.BASE_MIN)
+                / (CadenceChartView.BASE_MAX - CadenceChartView.BASE_MIN));
         final double angle = Math.toRadians(START_ANGLE + SWEEP_ANGLE * targetProgress);
         final float cos = (float) Math.cos(angle);
         final float sin = (float) Math.sin(angle);

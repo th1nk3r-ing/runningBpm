@@ -12,8 +12,8 @@ struct RunBeatProApp: App {
                 .preferredColorScheme(.dark)
                 .onAppear {
                     HapticManager.prepare()
-                    // 音频引擎由 AudioEngineBridge.shared()（首访问时）init——
-                    // 不在此处二次 initializeEngine：它会覆盖已持久化的音量/accent（3.2）。
+                    // 音频引擎由 AudioEngineBridge.shared()（首访问时）初始化；
+                    // 持久化参数由 AppState 恢复时写入，不在此处重复初始化。
                 }
         }
     }

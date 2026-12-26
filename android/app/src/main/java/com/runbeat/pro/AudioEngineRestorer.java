@@ -32,8 +32,8 @@ final class AudioEngineRestorer {
     static boolean loadDefaultSamples(Context context) {
         return AudioEngine.nativeLoadWavAssets(
                 context.getAssets(),
-                "sounds/default/tick_hi.wav",
-                "sounds/default/tick_lo.wav",
+                SOUND_PACKS[0][0],
+                SOUND_PACKS[0][1],
                 "chime.wav");
     }
 

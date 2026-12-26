@@ -11,10 +11,6 @@ FOUNDATION_EXPORT NSString * const RunBeatAudioStateChangedNotification;
 
 + (instancetype)shared;
 
-/// 由 +shared 调用一次；重复调用是幂等 no-op。
-- (void)initializeEngine;
-- (void)destroyEngine;
-
 - (BOOL)startWithBpm:(double)bpm;
 - (void)stop;
 - (void)pause;
@@ -27,7 +23,7 @@ FOUNDATION_EXPORT NSString * const RunBeatAudioStateChangedNotification;
 - (void)setBpm:(double)bpm;
 - (void)setTickVolume:(double)vol;     // [0.0, 1.0]
 - (void)setChimeVolume:(double)vol;    // PLANNED（整点报时）：Swift 层暂未接线
-- (void)setAccentMode:(NSInteger)mode;  // 0=全部重音 1=全部轻音 2=每 2 拍重音 3=每 4 拍重音
+- (void)setAccentMode:(NSInteger)mode;  // 0=AllHeavy 1=AllLight 2=Every2 3=Every2Light 4=Every4 5=Every4Light（见 AudioEngine::AccentMode；越界回落 0）
 - (void)setOutputGain:(double)gain;    // x1 / x2 / x3
 
 - (BOOL)loadTickHiWithFileURL:(NSURL *)hiURL tickLo:(NSURL *)loURL;
@@ -51,7 +47,6 @@ FOUNDATION_EXPORT NSString * const RunBeatAudioStateChangedNotification;
 /// 面板开关：关闭后仍走 os_log，仅停止写文件。
 + (void)setFileLoggingEnabled:(BOOL)enabled;
 
-+ (void)logDebug:(NSString *)category message:(NSString *)message;
 + (void)logInfo:(NSString *)category message:(NSString *)message;
 + (void)logWarn:(NSString *)category message:(NSString *)message;
 + (void)logError:(NSString *)category message:(NSString *)message;

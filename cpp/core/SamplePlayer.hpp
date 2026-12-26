@@ -5,7 +5,7 @@
 #include <atomic>
 #include <array>
 
-/** 线程：控制线程 Load/Stop，音频回调线程 Play/ReadOne（Render 为 test-only 封装）；Load() 写非活跃缓冲后翻转索引，与 ReadOne/Render 不得并发；Play() 优先分配空闲 voice，否则复用读位置最大者（最先结束），避免截断长音色。 */
+/** 线程：控制线程 Load/Stop，音频回调线程 Play/ReadOne；Load() 写非活跃缓冲后翻转索引，与 ReadOne 不得并发；Play() 优先分配空闲 voice，否则复用读位置最大者（最先结束），避免截断长音色。 */
 class SamplePlayer {
 public:
     static constexpr int kVoices = 4;
@@ -55,13 +55,6 @@ public:
         }
     }
 
-    [[nodiscard]] bool IsPlaying() const noexcept {
-        for (const auto& v : voices_) {
-            if (v.playing.load(std::memory_order_acquire)) return true;
-        }
-        return false;
-    }
-
     /** 读取一个采样并推进所有活跃 voice（实时安全），返回各 voice 采样和；Load() 与读取不得并发。 */
     float ReadOne() noexcept {
         // seq_cst load：若 Load() 已完成 seq_cst store(inactive)，此处必然读到新索引
@@ -80,13 +73,6 @@ public:
             }
         }
         return acc;
-    }
-
-    /** test-only，生产内联用 ReadOne()。 */
-    void Render(float* out, int numFrames, float gain) noexcept {
-        for (int i = 0; i < numFrames; ++i) {
-            out[i] = ReadOne() * gain;
-        }
     }
 
 private:

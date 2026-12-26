@@ -8,6 +8,7 @@ final class AppState {
     /// init 恢复持久化状态期间抑制「用户操作」日志。
     @ObservationIgnored private var isRestoring = true
     @ObservationIgnored private var bpmLogWorkItem: DispatchWorkItem?
+    @ObservationIgnored private var bpmSaveWorkItem: DispatchWorkItem?
     /// 本次 isLocked 变化是否来自 60s 自动锁定。
     @ObservationIgnored private var autoLockPending = false
 
@@ -181,6 +182,13 @@ final class AppState {
         }
     }
 
+    func localized(_ key: String) -> String {
+        let table = "Localizable"
+        let path = Bundle.main.path(forResource: currentLanguage, ofType: "lproj")
+        let bundle = path.flatMap { Bundle(path: $0) } ?? .main
+        return bundle.localizedString(forKey: key, value: nil, table: table)
+    }
+
     // MARK: - Timbre
 
     static let TIMBRE_PATHS: [(hi: String, lo: String)] = [
@@ -243,7 +251,7 @@ final class AppState {
             }
             self.updateNowPlaying()
             // 桥接内部转态可能伴随音频环境变化，刷新控制中心归属。
-            self.refreshRemoteControlAvailability()
+            RemoteCommandManager.shared.refreshAvailability()
         }
     }
 
@@ -407,19 +415,17 @@ final class AppState {
         )
     }
 
-    func refreshRemoteControlAvailability() {
-        RemoteCommandManager.shared.refreshAvailability()
-    }
-
     // MARK: - Persistence
 
     private func scheduleBpmSave() {
         // 防抖：300ms 后保存
-        let key = "bpm"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self = self else { return }
-            UserDefaults.standard.set(self.bpm, forKey: key)
+        bpmSaveWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.set(self.bpm, forKey: "bpm")
         }
+        bpmSaveWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
     }
 
     private func saveVolume() {
@@ -456,8 +462,8 @@ final class AppState {
         bpm = ud.double(forKey: "bpm")
         if bpm <= 0 { bpm = 180.0 }
 
-        tickVolume = Float(ud.integer(forKey: "tick_volume")) / 100.0
-        if tickVolume <= 0 { tickVolume = 0.8 }
+        let storedVolume = ud.object(forKey: "tick_volume") as? Int
+        tickVolume = Float(storedVolume ?? 80) / 100.0
 
         if let savedMode = ud.object(forKey: "accent_mode") as? Int, savedMode >= 0, savedMode <= 5 {
             accentMode = savedMode

@@ -3,6 +3,7 @@
 #include "../core/Clock.hpp"
 #include <cstdio>
 #include <cmath>
+#include <vector>
 
 int main() {
     constexpr double kBPM = 150.0;
@@ -14,7 +15,10 @@ int main() {
     Clock clock(kSampleRate);
     clock.SetBPM(kBPM);
 
-    auto ticks = clock.Process(kNumFrames);
+    std::vector<int> ticks;
+    for (int i = 0; i < kNumFrames; ++i) {
+        if (clock.Advance()) ticks.push_back(i);
+    }
     const size_t actualTicks = ticks.size();
 
     double expectedInterval = 60.0 * kSampleRate / kBPM;
