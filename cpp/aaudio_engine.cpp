@@ -456,6 +456,11 @@ Java_com_runbeat_audio_AudioEngine_nativeResumeRaw(JNIEnv * /*env*/, jclass /*cl
     return JNI_TRUE;
 }
 
+// 对应 Java 侧 AudioEngine.STATE_* 常量协议
+static_assert(static_cast<int>(AudioEngine::State::Idle) == 0, "State::Idle must match Java STATE_IDLE");
+static_assert(static_cast<int>(AudioEngine::State::Running) == 1, "State::Running must match Java STATE_RUNNING");
+static_assert(static_cast<int>(AudioEngine::State::Paused) == 2, "State::Paused must match Java STATE_PAUSED");
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_runbeat_audio_AudioEngine_nativeGetStateRaw(JNIEnv* /*env*/, jclass /*clazz*/) {
     return static_cast<jint>(gEngine.GetState());

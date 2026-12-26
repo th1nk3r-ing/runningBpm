@@ -635,7 +635,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private static String formatBpm(double v) {
-        return String.format(Locale.US, "%.1f", v);
+        return CadenceDisplay.targetText(v);
     }
 
     /** 量化到 0.1，避免浮点尾巴。 */
@@ -1044,8 +1044,8 @@ public class MainActivity extends AppCompatActivity {
 
             if (mode == CadenceRingView.Mode.TRACKING) {
                 final long delta = Math.round(cadence - bpm);
-                tvCadenceStatus.setText(String.format(Locale.US, "Δ %+d", delta));
-                tvCadenceStatus.setTextColor(deltaColor(delta));
+                tvCadenceStatus.setText("Δ " + CadenceDisplay.signedDelta(delta));
+                tvCadenceStatus.setTextColor(CadenceDisplay.deltaColor(this, delta, accent));
             } else if (paused) {
                 tvCadenceStatus.setText(R.string.label_paused_status);
                 tvCadenceStatus.setTextColor(secondary);
@@ -1063,15 +1063,7 @@ public class MainActivity extends AppCompatActivity {
                 : mode == CadenceRingView.Mode.PAUSED ? (float) lastCadenceSpm : 0f;
         cadenceRing.setData(mode, shownCadence, (float) bpm);
 
-        tvSteps.setText(getString(R.string.label_steps_fmt,
-                String.format(Locale.getDefault(), "%,d", (long) snapshot[CadenceNative.STEPS])));
-    }
-
-    private int deltaColor(double delta) {
-        final double abs = Math.abs(delta);
-        if (abs <= 3.0) return ACCENT_COLORS[accentColorIndex];
-        if (abs <= 6.0) return ContextCompat.getColor(this, R.color.cadence_warn);
-        return ContextCompat.getColor(this, R.color.cadence_bad);
+        tvSteps.setText(CadenceDisplay.stepsText(this, (long) snapshot[CadenceNative.STEPS]));
     }
 
     private boolean isWholeBpm() {

@@ -47,12 +47,12 @@ final class AudioEngineRestorer {
 
     static boolean restorePlaybackState(double bpm, boolean paused) {
         int state = AudioEngine.nativeGetState();
-        if (state == 0) {
+        if (state == AudioEngine.STATE_IDLE) {
             if (!AudioEngine.nativeStart(bpm)) return false;
             if (paused) AudioEngine.nativePause();
-        } else if (paused && state == 1) {
+        } else if (paused && state == AudioEngine.STATE_RUNNING) {
             AudioEngine.nativePause();
-        } else if (!paused && state == 2) {
+        } else if (!paused && state == AudioEngine.STATE_PAUSED) {
             return AudioEngine.nativeResume();
         }
         return true;

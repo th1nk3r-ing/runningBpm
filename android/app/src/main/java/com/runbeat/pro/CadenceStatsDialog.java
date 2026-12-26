@@ -63,13 +63,14 @@ final class CadenceStatsDialog {
                 tvMax.setText(spmText(snapshot[CadenceNative.MAX]));
                 tvAccuracy.setText(percentText(snapshot[CadenceNative.ACCURACY], snapshot[CadenceNative.ACCURACY_VALID] != 0));
                 tvElapsed.setText(durationText(snapshot[CadenceNative.ACTIVE_SEC]));
-                tvSteps.setText(context.getString(R.string.label_steps_fmt,
-                        String.format(Locale.getDefault(), "%,d", (long) snapshot[CadenceNative.STEPS])));
-                tvChartTarget.setText(context.getString(R.string.label_target_fmt, String.format(Locale.US, "%.1f", target)));
+                tvSteps.setText(CadenceDisplay.stepsText(context, (long) snapshot[CadenceNative.STEPS]));
+                tvChartTarget.setText(context.getString(R.string.label_target_fmt,
+                        CadenceDisplay.targetText(target)));
 
                 if (tracking) {
-                    tvDelta.setText(context.getString(R.string.label_current_delta_fmt, signed(delta)));
-                    tvDelta.setTextColor(deltaColor(context, delta, accentColor));
+                    tvDelta.setText(context.getString(R.string.label_current_delta_fmt,
+                            CadenceDisplay.signedDelta(delta)));
+                    tvDelta.setTextColor(CadenceDisplay.deltaColor(context, delta, accentColor));
                 } else {
                     tvDelta.setText("—");
                     tvDelta.setTextColor(ContextCompat.getColor(context, R.color.textSecondary));
@@ -118,16 +119,5 @@ final class CadenceStatsDialog {
     private static String durationText(double seconds) {
         final int total = (int) Math.max(0, seconds);
         return String.format(Locale.US, "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60);
-    }
-
-    private static String signed(long value) {
-        return String.format(Locale.US, "%+d", value);
-    }
-
-    private static int deltaColor(Context context, long delta, int accentColor) {
-        final long abs = Math.abs(delta);
-        if (abs <= 3) return accentColor;
-        if (abs <= 6) return ContextCompat.getColor(context, R.color.cadence_warn);
-        return ContextCompat.getColor(context, R.color.cadence_bad);
     }
 }

@@ -36,6 +36,9 @@ public final class CadenceChartView extends View {
     private float targetSpm = 180f;
     private int accentColor = 0xFFFF6B35;
     private boolean hasData;
+    private Shader fillShader;
+    private int shaderAccentColor;
+    private float shaderBottom;
 
     public CadenceChartView(Context context, @Nullable AttributeSet attrs) {
         super(context, attrs);
@@ -53,6 +56,7 @@ public final class CadenceChartView extends View {
 
         textPaint.setColor(0xFF8A8A8A);
         textPaint.setTextSize(10f * density);
+        textPaint.setTextAlign(Paint.Align.RIGHT);
     }
 
     public void setData(float[] history, float targetSpm, int accentColor) {
@@ -99,8 +103,13 @@ public final class CadenceChartView extends View {
         canvas.drawLine(left, targetY, right, targetY, targetPaint);
 
         linePaint.setColor(accentColor);
-        fillPaint.setShader(new LinearGradient(0f, top, 0f, bottom,
-                adjustAlpha(accentColor, 0.18f), Color.TRANSPARENT, Shader.TileMode.CLAMP));
+        if (fillShader == null || shaderAccentColor != accentColor || shaderBottom != bottom) {
+            fillShader = new LinearGradient(0f, top, 0f, bottom,
+                    adjustAlpha(accentColor, 0.18f), Color.TRANSPARENT, Shader.TileMode.CLAMP);
+            shaderAccentColor = accentColor;
+            shaderBottom = bottom;
+            fillPaint.setShader(fillShader);
+        }
 
         int index = 0;
         final float stepX = (right - left) / (HISTORY_POINTS - 1);
@@ -134,7 +143,6 @@ public final class CadenceChartView extends View {
             if (index == segmentStart) ++index;
         }
 
-        textPaint.setTextAlign(Paint.Align.RIGHT);
         canvas.drawText(format(max), left - 4f * density, top + 9f * density, textPaint);
         canvas.drawText(format((min + max) / 2f), left - 4f * density, (top + bottom) / 2f + 3f * density, textPaint);
         canvas.drawText(format(min), left - 4f * density, bottom + 2f * density, textPaint);

@@ -7,6 +7,11 @@ public class AudioEngine {
 
     private static final String TAG = "AudioEngine";
 
+    // 与 C++ AudioEngine::State 对应（nativeGetState 返回值协议）
+    public static final int STATE_IDLE = 0;
+    public static final int STATE_RUNNING = 1;
+    public static final int STATE_PAUSED = 2;
+
     private static boolean libraryLoaded;
     private static boolean initialized;
 

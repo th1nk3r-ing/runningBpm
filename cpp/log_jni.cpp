@@ -23,9 +23,18 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_runbeat_audio_Logx_nativeLogRaw(
         JNIEnv* env, jclass /*clazz*/, jint level, jstring tag, jstring message) {
     if (tag == nullptr || message == nullptr) return;
-    // Logx 的等级常量与 spdlog 枚举同序（trace=0 … critical=5）
+    // Logx 级别常量 0..5 显式映射到 spdlog 枚举，不依赖枚举顺序
     const int clamped = level < 0 ? 0 : (level > 5 ? 5 : level);
-    const auto lvl = static_cast<spdlog::level::level_enum>(clamped);
+    spdlog::level::level_enum lvl;
+    switch (clamped) {
+        case 0: lvl = spdlog::level::trace; break;
+        case 1: lvl = spdlog::level::debug; break;
+        case 2: lvl = spdlog::level::info; break;
+        case 3: lvl = spdlog::level::warn; break;
+        case 4: lvl = spdlog::level::err; break;
+        case 5: lvl = spdlog::level::critical; break;
+        default: lvl = spdlog::level::trace; break;
+    }
     const char* tagChars = env->GetStringUTFChars(tag, nullptr);
     const char* msgChars = env->GetStringUTFChars(message, nullptr);
     if (tagChars != nullptr && msgChars != nullptr) {

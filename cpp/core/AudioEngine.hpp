@@ -62,7 +62,7 @@ private:
 /** 音频回调为单一串行线程，禁止锁/分配/日志；控制线程参数经 std::atomic 交换、在 callback 入口一次性加载；Clock 仅 callback 线程访问；样本更新等待在途 callback。 */
 class AudioEngine {
 public:
-    enum class State : int { Idle, Running, Paused };
+    enum class State : int { Idle = 0, Running = 1, Paused = 2 };
     enum class AccentMode : int {
         AllHeavy = 0, AllLight = 1, Every2 = 2, Every2Light = 3, Every4 = 4, Every4Light = 5
     };

@@ -8,7 +8,7 @@ import java.io.File;
 /** 统一日志门面：native 可用时转发到 C++ 侧 spdlog，否则回落 android.util.Log。 */
 public final class Logx {
 
-    // 与 spdlog::level::level_enum 同序（trace=0 … critical=5）
+    // 级别值 0..5 由 cpp/log_jni.cpp 显式映射到 spdlog，改值需同步修改映射
     public static final int TRACE = 0;
     public static final int DEBUG = 1;
     public static final int INFO = 2;
