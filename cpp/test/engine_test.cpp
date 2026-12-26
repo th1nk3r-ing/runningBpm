@@ -102,7 +102,7 @@ TickAnalysis AnalyzeTicks(const float* audio, int numFrames, int sampleRate,
 bool TestDeferredClockUpdates() {
     constexpr float kImpulse[] = {1.0f};
     AudioEngine engine;
-    engine.LoadTickSamples(kImpulse, 1);
+    engine.LoadSoundPack(kImpulse, 1, kImpulse, 0);
     engine.SetTickVolume(1.0);
     engine.SetSampleRate(24000);
 
@@ -276,7 +276,7 @@ int main() {
            tickData.size(), tickData.size() * 1000.0 / kSampleRate);
 
     AudioEngine engine;
-    engine.LoadTickSamples(tickData.data(), tickData.size());
+    engine.LoadSoundPack(tickData.data(), tickData.size(), tickData.data(), 0);
     engine.Start(kBPM);
 
     std::vector<float> audio(kNumFrames);

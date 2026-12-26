@@ -18,8 +18,8 @@ import java.util.Locale;
 final class CadenceSensor implements SensorEventListener {
 
     private static final String TAG = "RunBeat-Cadence";
-    private static final int SAMPLE_PERIOD_US = 5000;
-    private static final double REQUESTED_HZ = 200.0;
+    static final double REQUESTED_HZ = 200.0;
+    private static final int SAMPLE_PERIOD_US = (int) (1_000_000L / REQUESTED_HZ);
     private static final double MIN_HZ = 50.0;
     private static final double MAX_HZ = 2000.0;
     private static final long NANOS_PER_SEC = 1_000_000_000L;

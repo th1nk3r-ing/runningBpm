@@ -75,11 +75,7 @@
     <string name="label_target_word">Target</string>
     <string name="label_waiting">Waiting</string>
     <string name="label_paused_status">Paused</string>
-    <string name="label_bpm_target">BPM · TARGET</string>
     <string name="label_target_fmt">Target %1$s</string>
-    <string name="label_target_delta_fmt">Target %1$s · Δ %2$s</string>
-    <string name="label_target_waiting_fmt">Target %1$s · waiting for steps</string>
-    <string name="label_paused_fmt">Paused · target %1$s</string>
     <string name="msg_start_for_cadence">Start to see live cadence</string>
     <string name="msg_no_sensor">Cadence not supported on this device</string>
     <string name="label_steps_fmt">%1$s steps</string>

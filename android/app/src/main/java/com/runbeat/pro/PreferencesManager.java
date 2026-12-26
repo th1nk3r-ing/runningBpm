@@ -8,9 +8,9 @@ public class PreferencesManager {
     private static final String PREF_NAME = "runbeat_prefs";
 
     // KEY_BPM_LEGACY: 旧版以 float 存储的键（只读，用于迁移）
-    private static final String KEY_BPM_LEGACY  = "bpm";
+    static final String KEY_BPM_LEGACY  = "bpm";
     // KEY_BPM_BITS: 新版以 long 存储 double 位模式，零精度损失
-    private static final String KEY_BPM_BITS    = "bpm_bits";
+    static final String KEY_BPM_BITS    = "bpm_bits";
     private static final String KEY_TICK_VOLUME = "tick_volume";
     private static final String KEY_ACCENT      = "accent";
     private static final String KEY_ACCENT_MODE = "accent_mode";
@@ -20,7 +20,7 @@ public class PreferencesManager {
     private static final String KEY_LANGUAGE     = "language";
     private static final String KEY_LOG_TO_FILE  = "log_to_file";
 
-    private static final double  DEFAULT_BPM         = 180.0;
+    static final double  DEFAULT_BPM         = 180.0;
     private static final int     DEFAULT_TICK_VOLUME  = 80;
     private static final boolean DEFAULT_ACCENT       = true;
     private static final int     DEFAULT_ACCENT_MODE  = 0;
@@ -34,20 +34,34 @@ public class PreferencesManager {
         prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
     }
 
-    public double getBpm() {
-        if (prefs.contains(KEY_BPM_BITS)) {
-            return Double.longBitsToDouble(
+    /** 读取 BPM 并校验；migrateWriteBack 时把旧 float 键写回新格式（不删除旧键）。 */
+    static double readBpm(SharedPreferences prefs, boolean migrateWriteBack) {
+        final boolean legacy = !prefs.contains(KEY_BPM_BITS);
+        double bpm;
+        if (legacy) {
+            bpm = prefs.getFloat(KEY_BPM_LEGACY, (float) DEFAULT_BPM);
+        } else {
+            bpm = Double.longBitsToDouble(
                     prefs.getLong(KEY_BPM_BITS, Double.doubleToRawLongBits(DEFAULT_BPM)));
         }
-        double legacy = prefs.getFloat(KEY_BPM_LEGACY, (float) DEFAULT_BPM);
-        setBpm(legacy);
-        return legacy;
+        // 损坏/旧格式可能带来 NaN/Inf：通知与引擎都不该看到这种值。
+        if (Double.isNaN(bpm) || Double.isInfinite(bpm) || bpm <= 0.0) bpm = DEFAULT_BPM;
+        if (legacy && migrateWriteBack) writeBpm(prefs, bpm);
+        return bpm;
     }
 
-    public void setBpm(double bpm) {
+    private static void writeBpm(SharedPreferences prefs, double bpm) {
         prefs.edit()
                 .putLong(KEY_BPM_BITS, Double.doubleToRawLongBits(bpm))
                 .apply();
+    }
+
+    public double getBpm() {
+        return readBpm(prefs, true);
+    }
+
+    public void setBpm(double bpm) {
+        writeBpm(prefs, bpm);
     }
 
     public int getTickVolume() {

@@ -31,7 +31,8 @@ public final class Logx {
                 logDir = "";
             }
             try {
-                nativeReady = nativeInitLoggingRaw(logDir, writeToFile);
+                nativeInitLoggingRaw(logDir, writeToFile);
+                nativeReady = true;
             } catch (Throwable t) {
                 nativeReady = false;
             }
@@ -78,7 +79,7 @@ public final class Logx {
         }
     }
 
-    private static native boolean nativeInitLoggingRaw(String logDir, boolean fileEnabled);
+    private static native void nativeInitLoggingRaw(String logDir, boolean writeToFile);
 
     private static native void nativeSetFileLoggingRaw(boolean enabled);
 

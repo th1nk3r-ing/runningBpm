@@ -165,7 +165,7 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
               ├── tick_lo.wav
               └── chime.wav
 /ios
-  ├── project.yml                         // XcodeGen 工程配置及 WAV 资源同步
+  ├── project.yml                         // XcodeGen 工程配置（WAV 直接引用 Android assets/sounds）
   └── RunBeatPro
         ├── App/                           // SwiftUI 入口、AudioSession 配置
         ├── Bridge/AudioEngineBridge.mm    // Obj-C++、共享 C++ Core、RemoteIO

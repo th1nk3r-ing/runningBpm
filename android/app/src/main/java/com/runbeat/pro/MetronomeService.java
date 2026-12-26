@@ -38,9 +38,6 @@ public class MetronomeService extends Service {
     public static final String ACTION_STOP = "com.runbeat.pro.action.STOP";
     private static final String RUNTIME_PREFS = "metronome_runtime";
     private static final String KEY_RUNNING = "running";
-    private static final String KEY_BPM = "bpm";
-    /** 新格式：double 位模式，避免 0.1 精度被 float 截断。 */
-    private static final String KEY_BPM_BITS = "bpm_bits";
     private static final String KEY_PAUSED = "paused";
     private static final String KEY_PAUSED_BY_CALL = "paused_by_call";
     private static final String KEY_EXPLICIT_STOP = "explicit_stop";
@@ -79,15 +76,7 @@ public class MetronomeService extends Service {
 
     public static double getPersistedBpm(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
-        double bpm;
-        if (prefs.contains(KEY_BPM_BITS)) {
-            bpm = Double.longBitsToDouble(prefs.getLong(KEY_BPM_BITS, 0L));
-        } else {
-            // 旧版 float 键迁移（只读）
-            bpm = prefs.getFloat(KEY_BPM, 180.0f);
-        }
-        // 损坏/旧格式可能带来 NaN/Inf：通知与引擎都不该看到这种值。
-        return (Double.isNaN(bpm) || Double.isInfinite(bpm) || bpm <= 0.0) ? 180.0 : bpm;
+        return PreferencesManager.readBpm(prefs, false);
     }
 
     public static void stopExplicitly(Context context) {
@@ -123,7 +112,7 @@ public class MetronomeService extends Service {
 
     private PowerManager.WakeLock wakeLock;
 
-    private double currentBpm = 180.0;
+    private double currentBpm = PreferencesManager.DEFAULT_BPM;
     private boolean currentPaused = false;
     private boolean currentRunning;
     /** 本次暂停是否由来电触发；仅此标记为 true 时通话结束才自动恢复。 */
@@ -179,7 +168,7 @@ public class MetronomeService extends Service {
         cadenceSensor = new CadenceSensor(this);
         Logx.init(this, preferences.getLogToFile());
         // 新 Service 实例对应新的 CadenceSensor 校准基准；pause/resume 不会重建 Service。
-        CadenceNative.setSampleRate(200.0);
+        CadenceNative.setSampleRate(CadenceSensor.REQUESTED_HZ);
         CadenceNative.setTarget(currentBpm);
         createNotificationChannel();
         startForeground(NOTIFICATION_ID, buildNotification());
@@ -313,8 +302,8 @@ public class MetronomeService extends Service {
         if (runtimePrefs == null) return;
         runtimePrefs.edit()
                 .putBoolean(KEY_RUNNING, currentRunning)
-                .putLong(KEY_BPM_BITS, Double.doubleToRawLongBits(currentBpm))
-                .remove(KEY_BPM)
+                .putLong(PreferencesManager.KEY_BPM_BITS, Double.doubleToRawLongBits(currentBpm))
+                .remove(PreferencesManager.KEY_BPM_LEGACY)
                 .putBoolean(KEY_PAUSED, currentPaused)
                 .putBoolean(KEY_PAUSED_BY_CALL, pausedByCall)
                 .apply();

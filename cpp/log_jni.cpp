@@ -4,7 +4,7 @@
 
 #include "core/Log.hpp"
 
-extern "C" JNIEXPORT jboolean JNICALL
+extern "C" JNIEXPORT void JNICALL
 Java_com_runbeat_audio_Logx_nativeInitLoggingRaw(
         JNIEnv* env, jclass /*clazz*/, jstring logDir, jboolean fileEnabled) {
     std::string dir;
@@ -17,7 +17,6 @@ Java_com_runbeat_audio_Logx_nativeInitLoggingRaw(
     }
     beat::log::Init({dir, spdlog::level::trace, std::size_t(4) << 20, 2,
                      fileEnabled == JNI_TRUE});
-    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL

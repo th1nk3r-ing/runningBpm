@@ -207,9 +207,18 @@ private:
         lastValidStepNs_ = 0;
     }
 
+    bool IsStepFresh(std::int64_t nowNs) const noexcept {
+        return lastValidStepNs_ > 0 &&
+               static_cast<double>(nowNs - lastValidStepNs_) <= kDisplayTimeoutSec * kNanosPerSec;
+    }
+
+    bool IsSettled(std::int64_t nowNs) const noexcept {
+        return trackingStartNs_ > 0 &&
+               static_cast<double>(nowNs - trackingStartNs_) > kSettleSec * kNanosPerSec;
+    }
+
     void ExpireIfTimedOut(std::int64_t nowNs) noexcept {
-        if (lastValidStepNs_ > 0 &&
-            static_cast<double>(nowNs - lastValidStepNs_) > kDisplayTimeoutSec * kNanosPerSec) {
+        if (lastValidStepNs_ > 0 && !IsStepFresh(nowNs)) {
             ClearEpisodeLocked();
         }
     }
@@ -269,8 +278,7 @@ private:
             activeSec_ += dt;
             cadenceIntegral_ += smoothedSpm_ * dt;
             // 起步 2s 内估计器仍在收敛，不计入跟拍率（分子分母同时排除）
-            if (trackingStartNs_ > 0 &&
-                static_cast<double>(tsNanos - trackingStartNs_) > kSettleSec * kNanosPerSec) {
+            if (IsSettled(tsNanos)) {
                 accuracySec_ += dt;
                 if (std::abs(displaySpm_ - targetSpm_) <= kAccuracyBandSpm) inTargetSec_ += dt;
             }
@@ -412,12 +420,10 @@ private:
 
     void UpdateTracking(std::int64_t nowNs) noexcept {
         const bool wasTracking = tracking_;
-        const bool fresh = lastValidStepNs_ > 0 &&
-                           static_cast<double>(nowNs - lastValidStepNs_) <= kDisplayTimeoutSec * kNanosPerSec;
+        const bool fresh = IsStepFresh(nowNs);
         tracking_ = trackingQualified_ && hasCadence_ && validIntervalCount_ > 0 && fresh;
         if (tracking_ && !wasTracking) trackingStartNs_ = nowNs;
-        if (tracking_ && trackingStartNs_ > 0 &&
-            static_cast<double>(nowNs - trackingStartNs_) > kSettleSec * kNanosPerSec) {
+        if (tracking_ && IsSettled(nowNs)) {
             maxSpm_ = std::max(maxSpm_, smoothedSpm_);
         }
     }

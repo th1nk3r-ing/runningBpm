@@ -156,8 +156,8 @@ static void ReloadSamplesIfSampleRateChanged() {
             gEngine.LoadChimeSamples(gChimeSamples.data(), gChimeSamples.size());
         }
     } else {
-        std::vector<float> tickHi = WavGenerator::MakeWoodTick(gStreamSampleRate, true);
-        std::vector<float> tickLo = WavGenerator::MakeWoodTick(gStreamSampleRate, false);
+        std::vector<float> tickHi, tickLo;
+        GenerateDefaultTickSamples(tickHi, tickLo, gStreamSampleRate);
         gEngine.LoadSoundPack(tickHi.data(), tickHi.size(),
                               tickLo.data(), tickLo.size());
         gTickHiSamples = std::move(tickHi);
@@ -352,22 +352,15 @@ static bool RebuildStream() {
     beat::log::Get(kLogTag)->info("RebuildStream: closing dead stream");
     CloseStream();
 
-    if (!OpenStream()) {
-        // 重建期间可能已有其它 App 播放：以 SHARED 再试一次，失败还原偏好
-        const bool prevMix = gMixWithOthers.load(std::memory_order_relaxed);
-        beat::log::Get(kLogTag)->info("RebuildStream: OpenStream failed, retrying with SHARED");
-        gMixWithOthers.store(true, std::memory_order_relaxed);
-        if (!OpenStream()) {
-            gMixWithOthers.store(prevMix, std::memory_order_relaxed);
-            beat::log::Get(kLogTag)->error("RebuildStream: OpenStream failed (SHARED)");
-            return false;
-        }
-    }
+    if (!OpenStream()) return false;
 
     // 仅 Running 需要流在跑；Paused 保持"已打开未启动"，启动只由 nativeResume 负责
     AudioEngine::State s = gEngine.GetState();
     if (s == AudioEngine::State::Running) {
-        if (!EnsureStreamStarted()) return false;
+        if (!EnsureStreamStarted()) {
+            CloseStream();
+            return false;
+        }
         beat::log::Get(kLogTag)->info("RebuildStream: stream restarted (state={})",
                                       static_cast<int>(s));
     } else {
@@ -384,8 +377,8 @@ static bool InitializeEngine() {
     if (!gNativeInitialized.load(std::memory_order_acquire)) {
         std::vector<float> tickHi, tickLo;
         GenerateDefaultTickSamples(tickHi, tickLo, gStreamSampleRate);
-        gEngine.LoadTickSamples(tickHi.data(), tickHi.size());
-        gEngine.LoadTickLoSamples(tickLo.data(), tickLo.size());
+        gEngine.LoadSoundPack(tickHi.data(), tickHi.size(),
+                              tickLo.data(), tickLo.size());
 
         gTickHiSamples = std::move(tickHi);
         gTickLoSamples = std::move(tickLo);
@@ -449,8 +442,10 @@ Java_com_runbeat_audio_AudioEngine_nativeResumeRaw(JNIEnv * /*env*/, jclass /*cl
     if (gStreamError.exchange(false, std::memory_order_acq_rel)) {
         CloseStream();
     }
-    if (gStream == nullptr && !InitializeEngine()) return JNI_FALSE;
-    if (gStream == nullptr) return JNI_FALSE;
+    if (gStream == nullptr && !InitializeEngine()) {
+        gStreamError.store(true, std::memory_order_release);
+        return JNI_FALSE;
+    }
     gEngine.Resume();
     if (!EnsureStreamStarted()) {
         beat::log::Get(kLogTag)->error("nativeResume: stream start failed");

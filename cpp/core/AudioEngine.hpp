@@ -162,18 +162,6 @@ public:
         tickCallbackSeq_.fetch_add(1, std::memory_order_release);
     }
 
-    void LoadTickSamples(const float* data, size_t length) noexcept {
-        SampleUpdateScope scope(*this);
-        if (!scope.Entered()) return;   // 音频线程内调用：拒绝，避免自旋死锁
-        tickPlayer_.Load(data, length);
-    }
-
-    void LoadTickLoSamples(const float* data, size_t length) noexcept {
-        SampleUpdateScope scope(*this);
-        if (!scope.Entered()) return;
-        tickLoPlayer_.Load(data, length);
-    }
-
     void LoadChimeSamples(const float* data, size_t length) noexcept {
         SampleUpdateScope scope(*this);
         if (!scope.Entered()) return;

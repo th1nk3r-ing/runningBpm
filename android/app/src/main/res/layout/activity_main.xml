@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <androidx.drawerlayout.widget.DrawerLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/drawerLayout"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -83,7 +84,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Lock screen"
+                android:contentDescription="@string/desc_lock"
                 android:text="" />
 
         </FrameLayout>
@@ -140,7 +141,7 @@
                     android:layout_height="76dp"
                     android:layout_marginStart="10dp"
                     android:gravity="center"
-                    android:text="180.0"
+                    tools:text="180"
                     android:textColor="@color/textPrimary"
                     android:textSize="62sp"
                     android:fontFamily="sans-serif-light"
@@ -172,7 +173,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="10dp"
                     android:gravity="center"
-                    android:text="180.0"
+                    tools:text="180.0"
                     android:textColor="@color/targetValue"
                     android:textSize="38sp"
                     android:fontFamily="sans-serif-light"
@@ -212,7 +213,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="00:00"
+            tools:text="00:00:00"
             android:textColor="@color/textTimer"
             android:textSize="22sp"
             android:fontFamily="monospace"
@@ -319,7 +320,7 @@
         android:id="@+id/btnStartPause"
         android:layout_width="match_parent"
         android:layout_height="60dp"
-        android:text="START"
+        android:text="@string/btn_start"
         android:textColor="@color/textPrimary"
         android:textSize="18sp"
         android:letterSpacing="0.1"

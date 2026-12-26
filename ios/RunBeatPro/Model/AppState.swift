@@ -24,6 +24,7 @@ final class AppState {
 
     var bpm: Double = 180.0 {
         didSet {
+            guard !isRestoring else { return }
             guard oldValue != bpm else { return }
             AudioEngineBridge.shared().setBpm(bpm)
             scheduleBpmSave()
@@ -75,9 +76,10 @@ final class AppState {
 
     var accentMode: Int = 0 {
         didSet {
+            guard !isRestoring else { return }
             AudioEngineBridge.shared().setAccentMode(accentMode)
             saveAccentMode()
-            if !isRestoring, oldValue != accentMode {
+            if oldValue != accentMode {
                 logUI("accent=\(accentMode) \(accentModeName)")
             }
         }
@@ -99,6 +101,7 @@ final class AppState {
 
     var tickVolume: Float = 0.8 {    // 0.0 ~ 1.0
         didSet {
+            guard !isRestoring else { return }
             AudioEngineBridge.shared().setTickVolume(Double(tickVolume))
             saveVolume()
         }
@@ -110,9 +113,10 @@ final class AppState {
         didSet {
             if gainLevel < 1 { gainLevel = 1 }
             if gainLevel > 3 { gainLevel = 3 }
+            guard !isRestoring else { return }
             AudioEngineBridge.shared().setOutputGain(Double(gainLevel))
             saveGainLevel()
-            if !isRestoring, oldValue != gainLevel {
+            if oldValue != gainLevel {
                 logUI("gain=x\(gainLevel)")
             }
         }
@@ -124,6 +128,7 @@ final class AppState {
 
     var timbreIndex: Int = 0 {
         didSet {
+            guard !isRestoring else { return }
             saveTimbre()
         }
     }
@@ -132,8 +137,9 @@ final class AppState {
 
     var accentColorIndex: Int = 0 {
         didSet {
+            guard !isRestoring else { return }
             saveAccentIndex()
-            if !isRestoring, oldValue != accentColorIndex {
+            if oldValue != accentColorIndex {
                 logUI("theme=\(accentColorIndex) \(accentColorName)")
             }
         }
@@ -163,9 +169,10 @@ final class AppState {
 
     var logToFile: Bool = true {
         didSet {
+            guard !isRestoring else { return }
             guard oldValue != logToFile else { return }
             // 先写这条再摘 sink：关闭时该行必须落盘
-            if !isRestoring { logUI("file log \(logToFile ? "on" : "off")") }
+            logUI("file log \(logToFile ? "on" : "off")")
             AudioEngineBridge.setFileLoggingEnabled(logToFile)
             saveLogToFile()
         }
@@ -175,8 +182,9 @@ final class AppState {
 
     var currentLanguage: String = "zh" {
         didSet {
+            guard !isRestoring else { return }
             saveLanguage()
-            if !isRestoring, oldValue != currentLanguage {
+            if oldValue != currentLanguage {
                 logUI("language=\(currentLanguage)")
             }
         }
@@ -276,11 +284,6 @@ final class AppState {
         isRunning = true
         isPaused = false
         elapsedSeconds = 0
-        RemoteCommandManager.shared.updateNowPlaying(
-            bpm: bpm,
-            elapsed: elapsedSeconds,
-            isPaused: false
-        )
         scheduleAutoLock()
     }
 
@@ -324,14 +327,9 @@ final class AppState {
             return
         }
         logUI("restart bpm=\(bpmText)")
-        elapsedSeconds = 0
         isRunning = true
         isPaused = false
-        RemoteCommandManager.shared.updateNowPlaying(
-            bpm: bpm,
-            elapsed: elapsedSeconds,
-            isPaused: false
-        )
+        elapsedSeconds = 0
         scheduleAutoLock()
     }
 
@@ -363,23 +361,36 @@ final class AppState {
     }
 
     func loadTimbre(at index: Int) {
-        guard index >= 0, index < Self.TIMBRE_PATHS.count else { return }
-        timbreIndex = index
+        guard index >= 0, index < Self.TIMBRE_PATHS.count else {
+            AudioEngineBridge.logWarn("RunBeat-UI", message: "timbre load failed: \(index)")
+            return
+        }
         let paths = Self.TIMBRE_PATHS[index]
         // Xcode copies these WAVs to the bundle root; resolve their basename, not
         // the Android-style "sounds/..." asset path stored in TIMBRE_PATHS.
         let hiName = ((paths.hi as NSString).lastPathComponent as NSString).deletingPathExtension
         let loName = ((paths.lo as NSString).lastPathComponent as NSString).deletingPathExtension
-        let hiURL = Bundle.main.url(forResource: hiName, withExtension: "wav")
-                ?? Bundle.main.url(forResource: "tick_hi", withExtension: "wav")
-        let loURL = Bundle.main.url(forResource: loName, withExtension: "wav")
-                ?? Bundle.main.url(forResource: "tick_lo", withExtension: "wav")
+        let names = currentLanguage == "zh" ? Self.TIMBRE_NAMES_ZH : Self.TIMBRE_NAMES_EN
+        let name = names[index]
+        let directHiURL = Bundle.main.url(forResource: hiName, withExtension: "wav")
+        let directLoURL = Bundle.main.url(forResource: loName, withExtension: "wav")
+        let hiURL = directHiURL ?? Bundle.main.url(forResource: "tick_hi", withExtension: "wav")
+        let loURL = directLoURL ?? Bundle.main.url(forResource: "tick_lo", withExtension: "wav")
 
-        if let hiURL, let loURL {
-            AudioEngineBridge.shared().loadTickHi(withFileURL: hiURL, tickLo: loURL)
-            logUI("timbre=\(index) \(timbreName)")
-        } else {
-            AudioEngineBridge.logWarn("RunBeat-UI", message: "timbre load failed: \(index) \(timbreName)")
+        if (directHiURL == nil && hiURL != nil) || (directLoURL == nil && loURL != nil) {
+            AudioEngineBridge.logWarn("RunBeat-UI", message: "timbre asset missing, fallback: \(index) \(name)")
+        }
+        guard let hiURL, let loURL else {
+            AudioEngineBridge.logWarn("RunBeat-UI", message: "timbre load failed: \(index) \(name)")
+            return
+        }
+        guard AudioEngineBridge.shared().loadTickHi(withFileURL: hiURL, tickLo: loURL) else {
+            AudioEngineBridge.logWarn("RunBeat-UI", message: "timbre load failed: \(index) \(name)")
+            return
+        }
+        timbreIndex = index
+        if !isRestoring {
+            logUI("timbre=\(index) \(name)")
         }
     }
 
@@ -417,19 +428,27 @@ final class AppState {
 
     // MARK: - Persistence
 
+    func flushPendingBpmSave() {
+        guard let item = bpmSaveWorkItem else { return }
+        item.cancel()
+        UserDefaults.standard.set(bpm, forKey: "bpm")
+        bpmSaveWorkItem = nil
+    }
+
     private func scheduleBpmSave() {
         // 防抖：300ms 后保存
         bpmSaveWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             UserDefaults.standard.set(self.bpm, forKey: "bpm")
+            self.bpmSaveWorkItem = nil
         }
         bpmSaveWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
     }
 
     private func saveVolume() {
-        UserDefaults.standard.setValue(Int(tickVolume * 100), forKey: "tick_volume")
+        UserDefaults.standard.setValue(Int((tickVolume * 100).rounded()), forKey: "tick_volume")
     }
 
     private func saveAccentMode() {
@@ -487,5 +506,22 @@ final class AppState {
         logToFile = (ud.object(forKey: "log_to_file") as? Bool) ?? true
 
         currentLanguage = ud.string(forKey: "language") ?? "zh"
+
+        // 恢复期 didSet 副作用已跳过：显式初始化桥接并推送最终值、写回规范化偏好。
+        let bridge = AudioEngineBridge.shared()
+        bridge.setBpm(bpm)
+        bridge.setTickVolume(Double(tickVolume))
+        bridge.setOutputGain(Double(gainLevel))
+        bridge.setAccentMode(accentMode)
+
+        ud.set(bpm, forKey: "bpm")
+        ud.set(Int((tickVolume * 100).rounded()), forKey: "tick_volume")
+        ud.set(accentMode, forKey: "accent_mode")
+        ud.set(gainLevel, forKey: "gain_level")
+        ud.set(timbreIndex, forKey: "timbre")
+        ud.set(accentColorIndex, forKey: "accent_index")
+        ud.set(currentLanguage, forKey: "language")
+
+        loadTimbre(at: timbreIndex)
     }
 }

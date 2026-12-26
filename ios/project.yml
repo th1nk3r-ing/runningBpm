@@ -35,6 +35,10 @@ targets:
         type: group
         createIntermediateGroups: true
         buildPhase: []
+      # WAV 资源直接引用 Android 资产目录（打包到 .app 根目录，按 basename 查找）
+      - path: ../android/app/src/main/assets/sounds
+        type: group
+        createIntermediateGroups: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.runbeat.pro
@@ -42,15 +46,3 @@ targets:
         DEVELOPMENT_TEAM: ""
         SWIFT_OBJC_INTERFACE_HEADER_NAME: RunBeatPro-Swift.h
         ENABLE_USER_SCRIPT_SANDBOXING: NO
-    preBuildScripts:
-      - name: "Copy WAV Resources"
-        script: |
-          SRC_DIR="${SRCROOT}/../android/app/src/main/assets/sounds"
-          DST_DIR="${SRCROOT}/RunBeatPro/Resources/sounds"
-          if [ -d "$SRC_DIR" ]; then
-            rsync -aq --delete "$SRC_DIR/" "$DST_DIR/"
-            echo "Copied WAV resources from $SRC_DIR"
-          else
-            echo "Warning: Source sounds directory not found at $SRC_DIR"
-          fi
-        basedOnDependencyAnalysis: false

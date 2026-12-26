@@ -337,12 +337,11 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
         std::vector<float> loSamples;
 
         BOOL hiOk = [self _loadWavFromURL:hiURL into:&hiSamples];
-        BOOL loOk = [self _loadWavFromURL:loURL into:&loSamples];
-
         if (!hiOk || hiSamples.empty()) {
-            ::beat::log::Get(kBridgeLogTag)->warn("failed to load tickHi, using fallback");
-            hiSamples = WavGenerator::MakeWoodTick(self->_sampleRate, true);
+            ::beat::log::Get(kBridgeLogTag)->warn("failed to load tickHi, keeping current samples");
+            return NO;
         }
+        BOOL loOk = [self _loadWavFromURL:loURL into:&loSamples];
         if (!loOk || loSamples.empty()) {
             ::beat::log::Get(kBridgeLogTag)->warn("failed to load tickLo, reusing tickHi");
             loSamples = hiSamples;
@@ -352,11 +351,10 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
                               loSamples.data(), loSamples.size());
         gTickHiSamples = hiSamples;
         gTickLoSamples = loSamples;
-        // 只有资产真正加载成功 (hiOk && loOk) 才走“重采样”恢复分支；混入
-        // 生成式 fallback 时置 false，令采样率变化按新率重新生成而非重采样。
-        gUseAssetSamples = hiOk && loOk;
+        // hi 成功后才整体提交；lo 失败复用 hi，样本仍全部来自资产。
+        gUseAssetSamples = YES;
         gSamplesLoadedSampleRate = self->_sampleRate;
-        return hiOk && loOk;
+        return YES;
     }];
     return ok;
 }

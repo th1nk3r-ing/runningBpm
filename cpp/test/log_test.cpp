@@ -33,28 +33,36 @@ std::size_t FileSize(const std::string& path) {
     return in ? static_cast<std::size_t>(in.tellg()) : 0;
 }
 
-std::string NewDir() {
+bool NewDir(std::string& out) {
     char dirTemplate[] = "/tmp/runbeat-log-test-XXXXXX";
     const char* dir = mkdtemp(dirTemplate);
-    return dir != nullptr ? std::string(dir) : std::string();
+    if (dir == nullptr) {
+        printf("mkdtemp failed\n");
+        return false;
+    }
+    out = dir;
+    return true;
 }
 
 }
 
 int main() {
-    char dirTemplate[] = "/tmp/runbeat-log-test-XXXXXX";
-    const char* dir = mkdtemp(dirTemplate);
-    if (dir == nullptr) {
-        printf("mkdtemp failed\n");
-        return 1;
-    }
-    const std::string logDir = dir;
+    std::string logDir;
+    if (!NewDir(logDir)) return 1;
+    int failed = 0;
+    auto check = [&](const char* name, bool cond) {
+        if (!cond) {
+            ++failed;
+            printf("FAIL: %s\n", name);
+        }
+        return cond;
+    };
     const std::string logPath = logDir + "/runbeat.log";
 
     beat::log::Init({logDir, spdlog::level::trace, std::size_t(1) << 20, 3, false});
     beat::log::Get("RunBeat-Native")->info("disabled-start");
     beat::log::Shutdown();
-    const bool noFileCreated = !FileExists(logPath);
+    const bool noFileCreated = check("disabled start creates no file", !FileExists(logPath));
     printf("disabled start creates no file: %s\n", noFileCreated ? "yes" : "no");
 
     beat::log::Init({logDir, spdlog::level::trace, std::size_t(1) << 20, 3, true});
@@ -66,10 +74,10 @@ int main() {
     beat::log::Shutdown();
 
     const std::string content = ReadFile(logPath);
-    const bool firstKept = Contains(content, "first");
-    const bool secondDropped = !Contains(content, "second");
-    const bool thirdKept = Contains(content, "third");
-    const bool patternOk = Contains(content, "[RunBeat-Native]");
+    const bool firstKept = check("toggle first kept", Contains(content, "first"));
+    const bool secondDropped = check("toggle disabled dropped", !Contains(content, "second"));
+    const bool thirdKept = check("toggle re-enabled kept", Contains(content, "third"));
+    const bool patternOk = check("toggle pattern", Contains(content, "[RunBeat-Native]"));
     printf("toggle: first kept=%s, disabled dropped=%s, re-enabled kept=%s, pattern=%s\n",
            firstKept ? "yes" : "no", secondDropped ? "yes" : "no", thirdKept ? "yes" : "no",
            patternOk ? "yes" : "no");
@@ -79,7 +87,8 @@ int main() {
     beat::log::Get("RunBeat-Native")->warn("kept-warn");
     beat::log::Shutdown();
     const std::string filtered = ReadFile(logPath);
-    const bool levelOk = !Contains(filtered, "filtered-info") && Contains(filtered, "kept-warn");
+    const bool levelOk = check("level filter",
+                               !Contains(filtered, "filtered-info") && Contains(filtered, "kept-warn"));
     printf("level filter: %s\n", levelOk ? "yes" : "no");
 
     // Shutdown 后 spdlog 无 default logger，取用与再次 Init 都不得崩溃
@@ -87,10 +96,11 @@ int main() {
     beat::log::Init({logDir, spdlog::level::trace, std::size_t(1) << 20, 3});
     beat::log::Get("New-Tag")->info("after-reinit");
     beat::log::Shutdown();
-    const bool reinitOk = Contains(ReadFile(logPath), "after-reinit");
+    const bool reinitOk = check("re-init after shutdown", Contains(ReadFile(logPath), "after-reinit"));
     printf("re-init after shutdown: %s\n", reinitOk ? "yes" : "no");
 
-    const std::string rotDir = NewDir();
+    std::string rotDir;
+    if (!NewDir(rotDir)) return 1;
     const std::size_t rotBytes = std::size_t(8) << 10;
     beat::log::Init({rotDir, spdlog::level::trace, rotBytes, 3, true});
     for (int i = 0; i < 2000; ++i) {
@@ -98,38 +108,46 @@ int main() {
     }
     beat::log::Shutdown();
     const std::size_t cap = rotBytes + 256;
-    const bool rotated = FileExists(rotDir + "/runbeat.1.log") && FileExists(rotDir + "/runbeat.2.log");
-    const bool capped = FileSize(rotDir + "/runbeat.log") <= cap
-                        && FileSize(rotDir + "/runbeat.1.log") <= cap;
-    const bool newestKept = Contains(ReadFile(rotDir + "/runbeat.log"), "rotate-01999-");
-    const bool oldestDropped = !Contains(ReadFile(rotDir + "/runbeat.2.log"), "rotate-00000-");
+    const bool rotated = check("rotate files",
+                               FileExists(rotDir + "/runbeat.1.log") && FileExists(rotDir + "/runbeat.2.log"));
+    const bool capped = check("rotate capped",
+                              FileSize(rotDir + "/runbeat.log") <= cap &&
+                              FileSize(rotDir + "/runbeat.1.log") <= cap);
+    const bool newestKept = check("rotate newest", Contains(ReadFile(rotDir + "/runbeat.log"), "rotate-01999-"));
+    const bool oldestDropped = check("rotate oldest dropped",
+                                     !Contains(ReadFile(rotDir + "/runbeat.2.log"), "rotate-00000-"));
     printf("rotate: files=%s capped=%s newest=%s oldest-dropped=%s\n",
            rotated ? "yes" : "no", capped ? "yes" : "no", newestKept ? "yes" : "no",
            oldestDropped ? "yes" : "no");
 
-    const std::string flushDir = NewDir();
+    std::string flushDir;
+    if (!NewDir(flushDir)) return 1;
     beat::log::Init({flushDir, spdlog::level::trace, std::size_t(1) << 20, 3, true});
     beat::log::Get("Flush")->info("flush-before-unbind");
     beat::log::SetFileEnabled(false);
-    const bool flushed = Contains(ReadFile(flushDir + "/runbeat.log"), "flush-before-unbind");
+    const bool flushed = check("flush on unbind", Contains(ReadFile(flushDir + "/runbeat.log"), "flush-before-unbind"));
     beat::log::Shutdown();
     printf("flush on unbind: %s\n", flushed ? "yes" : "no");
 
-    const std::string emptyDir = NewDir();
+    std::string emptyDir;
+    if (!NewDir(emptyDir)) return 1;
     beat::log::Init({emptyDir, spdlog::level::trace, std::size_t(1) << 20, 3, false});
-    const bool noFileWhileOff = !FileExists(emptyDir + "/runbeat.log");
+    const bool noFileWhileOff = check("empty toggle off creates nothing", !FileExists(emptyDir + "/runbeat.log"));
     beat::log::SetFileEnabled(true);
-    const bool emptyFileOnEnable = FileExists(emptyDir + "/runbeat.log")
-                                   && FileSize(emptyDir + "/runbeat.log") == 0;
+    const bool emptyFileOnEnable = check("empty toggle enable creates empty file",
+                                         FileExists(emptyDir + "/runbeat.log") &&
+                                         FileSize(emptyDir + "/runbeat.log") == 0);
     beat::log::Get("Empty")->info("after-enable");
     beat::log::SetFileEnabled(false);
-    const bool wroteAfterEnable = FileSize(emptyDir + "/runbeat.log") > 0;
+    const bool wroteAfterEnable = check("empty toggle writes after enable",
+                                        FileSize(emptyDir + "/runbeat.log") > 0);
     beat::log::Shutdown();
     printf("toggle: off-creates-nothing=%s, enable-creates-empty-file=%s, writes-after=%s\n",
            noFileWhileOff ? "yes" : "no", emptyFileOnEnable ? "yes" : "no",
            wroteAfterEnable ? "yes" : "no");
 
-    const std::string stressDir = NewDir();
+    std::string stressDir;
+    if (!NewDir(stressDir)) return 1;
     beat::log::Init({stressDir, spdlog::level::trace, std::size_t(32) << 20, 3, true});
     std::atomic<bool> stopToggle{false};
     std::atomic<int> toggleCount{0};
@@ -198,18 +216,20 @@ int main() {
             ++validLines;
         }
     }
-    const bool stressOk = malformed == 0 && finalMarkers == 1
-                          && validLines > kThreads * kLines / 2 && monotonic;
+    const bool stressOk = check("concurrent stress",
+                                malformed == 0 && finalMarkers == 1 &&
+                                validLines > kThreads * kLines / 2 && monotonic);
     printf("concurrent: toggles=%d kept=%d malformed=%d final=%d ordering=%s -> %s\n",
            toggleCount.load(), validLines, malformed, finalMarkers, monotonic ? "ok" : "broken",
            stressOk ? "yes" : "no");
 
     // 每拍经无锁队列落盘，溢出计数也进文件
-    const std::string tickDir = NewDir();
+    std::string tickDir;
+    if (!NewDir(tickDir)) return 1;
     beat::log::Init({tickDir, spdlog::level::trace, std::size_t(4) << 20, 3, true});
     beat::log::Get("Tick")->info("file-probe");
     spdlog::logger* tick = beat::log::TickLogger();
-    const bool tickLoggerReady = tick != nullptr;
+    const bool tickLoggerReady = check("tick logger ready", tick != nullptr);
     if (tick != nullptr) {
         tick->log(spdlog::level::trace, "beat={} frame={} sr={}", 42ULL, 7680ULL, 48000);
     }
@@ -219,9 +239,10 @@ int main() {
     }
     beat::log::Shutdown();
     const std::string tickLog = ReadFile(tickDir + "/runbeat.log");
-    const bool beatLanded = Contains(tickLog, "[RunBeat-Beat]")
-                            && Contains(tickLog, "beat=42 frame=7680 sr=48000");
-    const bool dropReported = Contains(tickLog, "beat log dropped=");
+    const bool beatLanded = check("tick log beat landed",
+                                  Contains(tickLog, "[RunBeat-Beat]") &&
+                                  Contains(tickLog, "beat=42 frame=7680 sr=48000"));
+    const bool dropReported = check("tick log drop reported", Contains(tickLog, "beat log dropped="));
     printf("tick log: ready=%s landed=%s dropped-reported=%s\n", tickLoggerReady ? "yes" : "no",
            beatLanded ? "yes" : "no", dropReported ? "yes" : "no");
 
@@ -229,13 +250,14 @@ int main() {
     beat::log::Init({"/dev/null/nope", spdlog::level::trace, std::size_t(1) << 20, 3, true});
     beat::log::Get("BadDir")->info("survived-bad-dir");
     beat::log::Shutdown();
-    const bool degraded = !FileExists("/dev/null/nope/runbeat.log");
+    const bool degraded = check("unwritable dir degraded", !FileExists("/dev/null/nope/runbeat.log"));
     printf("unwritable dir degraded: %s\n", degraded ? "yes" : "no");
 
     beat::log::Get("PreInit")->info("pre-init");
     beat::log::SetFileEnabled(true);              // 未 Init，不得建文件
     beat::log::Shutdown();                        // 未 Init，应为 no-op
-    const std::string cycleDir = NewDir();
+    std::string cycleDir;
+    if (!NewDir(cycleDir)) return 1;
     beat::log::Init({cycleDir, spdlog::level::trace, std::size_t(1) << 20, 3, true});
     beat::log::Get("Cycle")->info("cycle-line");
     beat::log::Get("Cycle")->trace("cycle-trace");
@@ -247,31 +269,29 @@ int main() {
     beat::log::Shutdown();
     const std::string cycleLog = ReadFile(cycleDir + "/runbeat.log");
     const bool cycleTrace = Contains(cycleLog, "cycle-trace");  // release 构建同样保留 trace
-    const bool cycleOk = Contains(cycleLog, "cycle-line") && Contains(cycleLog, "cycle-reinit")
-                         && Contains(cycleLog, "late-bound") && cycleTrace;
+    const bool cycleOk = check("lifecycle edges",
+                               Contains(cycleLog, "cycle-line") && Contains(cycleLog, "cycle-reinit") &&
+                               Contains(cycleLog, "late-bound") && cycleTrace);
     printf("lifecycle edges: %s (trace-in-release=%s)\n", cycleOk ? "yes" : "no",
            cycleTrace ? "yes" : "no");
 
     // Shutdown 后开开关不得按旧目录重开；换目录后必须写新目录
-    const std::string reopenDir = NewDir();
+    std::string reopenDir;
+    if (!NewDir(reopenDir)) return 1;
     beat::log::Init({reopenDir, spdlog::level::trace, std::size_t(1) << 20, 3, false});
     beat::log::Shutdown();
     beat::log::SetFileEnabled(true);
-    const bool noReopen = !FileExists(reopenDir + "/runbeat.log");
+    const bool noReopen = check("reopen after shutdown blocked", !FileExists(reopenDir + "/runbeat.log"));
 
-    const std::string dirB = NewDir();
+    std::string dirB;
+    if (!NewDir(dirB)) return 1;
     beat::log::Init({dirB, spdlog::level::trace, std::size_t(1) << 20, 3, true});
     beat::log::Get("Cycle3")->info("dir-b");
     beat::log::Shutdown();
-    const bool newDirUsed = Contains(ReadFile(dirB + "/runbeat.log"), "dir-b");
+    const bool newDirUsed = check("new dir honored", Contains(ReadFile(dirB + "/runbeat.log"), "dir-b"));
     printf("reopen after shutdown blocked=%s, new dir honored=%s\n", noReopen ? "yes" : "no",
            newDirUsed ? "yes" : "no");
 
-    const bool pass = noFileCreated && firstKept && secondDropped && thirdKept && patternOk
-                      && levelOk && reinitOk && rotated && capped && newestKept && oldestDropped
-                      && flushed && noFileWhileOff && emptyFileOnEnable && wroteAfterEnable
-                      && stressOk && tickLoggerReady && beatLanded && dropReported && degraded && cycleOk
-                      && noReopen && newDirUsed;
-    printf("\n=== %s ===\n", pass ? "PASS" : "FAIL");
-    return pass ? 0 : 1;
+    printf("\n=== %s ===\n", failed == 0 ? "PASS" : "FAIL");
+    return failed == 0 ? 0 : 1;
 }

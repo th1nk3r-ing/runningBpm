@@ -294,7 +294,7 @@ void TestOutOfOrderIgnored() {
     Check("out of order ignored", before.steps == after.steps && before.cadenceSpm == after.cadenceSpm);
 }
 
-/** 冲刺：3s 内 180→240，显示必须单调上升且不超调。 */
+/** 冲刺：3s 内 180→240，上升有界、峰值 ≤245、不超调。 */
 void TestSprintAcceleration() {
     Runner runner;
     Signal signal;

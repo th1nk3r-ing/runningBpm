@@ -75,11 +75,7 @@
     <string name="label_target_word">目标</string>
     <string name="label_waiting">等待步伐</string>
     <string name="label_paused_status">已暂停</string>
-    <string name="label_bpm_target">BPM · 目标</string>
     <string name="label_target_fmt">目标 %1$s</string>
-    <string name="label_target_delta_fmt">目标 %1$s · Δ %2$s</string>
-    <string name="label_target_waiting_fmt">目标 %1$s · 等待步伐</string>
-    <string name="label_paused_fmt">已暂停 · 目标 %1$s</string>
     <string name="msg_start_for_cadence">开始后显示实测步频</string>
     <string name="msg_no_sensor">本机不支持步频检测</string>
     <string name="label_steps_fmt">%1$s 步</string>

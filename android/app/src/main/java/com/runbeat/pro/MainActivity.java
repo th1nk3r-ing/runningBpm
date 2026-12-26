@@ -298,6 +298,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        flushPendingBpmSave();
         MetronomeService.removePlaybackStateListener(serviceStateListener);
         super.onPause();
     }
@@ -310,6 +311,8 @@ public class MainActivity extends AppCompatActivity {
         }
         MetronomeService.removePlaybackStateListener(serviceStateListener);
         timerHandler.removeCallbacks(timerRunnable);
+        flushPendingBpmSave();
+        prefsSaveHandler.removeCallbacksAndMessages(null);
         bpmHoldHandler.removeCallbacksAndMessages(null);
         autoLockHandler.removeCallbacksAndMessages(null);
         cancelUnlockProgress();
@@ -692,6 +695,18 @@ public class MainActivity extends AppCompatActivity {
     private void setupBpmHold(Button btn, double delta) {
         btn.setOnTouchListener(new View.OnTouchListener() {
             private boolean isLongPress = false;
+            private final Runnable longPress;
+
+            {
+                longPress = () -> {
+                    if (btn.isPressed()) {
+                        isLongPress = true;
+                        // 先置连发标志，首步与后续步一样不在 applyBpm 里打点
+                        startBpmRepeat(btn, delta);
+                        adjustBpm(btn, delta);
+                    }
+                };
+            }
 
             @Override
             public boolean onTouch(View v, MotionEvent event) {
@@ -699,22 +714,18 @@ public class MainActivity extends AppCompatActivity {
                     case MotionEvent.ACTION_DOWN:
                         isLongPress = false;
                         stopBpmRepeat();
+                        bpmHoldHandler.removeCallbacks(longPress);
                         v.setPressed(true);
-                        v.postDelayed(() -> {
-                            if (v.isPressed()) {
-                                isLongPress = true;
-                                // 先置连发标志，首步与后续步一样不在 applyBpm 里打点
-                                startBpmRepeat(v, delta);
-                                adjustBpm(v, delta);
-                            }
-                        }, android.view.ViewConfiguration.getLongPressTimeout());
+                        bpmHoldHandler.postDelayed(longPress, android.view.ViewConfiguration.getLongPressTimeout());
                         return true;
                     case MotionEvent.ACTION_UP:
+                        bpmHoldHandler.removeCallbacks(longPress);
                         stopBpmRepeat();
                         v.setPressed(false);
                         if (!isLongPress) adjustBpm(v, delta);
                         return true;
                     case MotionEvent.ACTION_CANCEL:
+                        bpmHoldHandler.removeCallbacks(longPress);
                         stopBpmRepeat();
                         v.setPressed(false);
                         return true;
@@ -743,13 +754,16 @@ public class MainActivity extends AppCompatActivity {
             bpmHoldRunnable = null;
             if (bpm != bpmHoldStart) Logx.i(TAG_UI, "bpm=" + bpmText());
         }
+        flushPendingBpmSave();
+    }
+
+    private void flushPendingBpmSave() {
         if (pendingBpmSave != null) {
             prefsSaveHandler.removeCallbacks(pendingBpmSave);
             prefsManager.setBpm(bpm);
             pendingBpmSave = null;
         }
     }
-
 
     private void scheduleBpmSave() {
         if (pendingBpmSave != null) {
@@ -780,31 +794,23 @@ public class MainActivity extends AppCompatActivity {
 
 
     private void toggleStartPause() {
-        if (!isRunning) {
+        if (!isRunning || isPaused) {
+            boolean starting = !isRunning;
+            String action = starting ? "start" : "resume";
             maybeRequestNotificationPermission();
             if (!restoreAudioEngine(bpm, false)) {
-                Logx.w(TAG_UI, "start failed: audio unavailable");
+                Logx.w(TAG_UI, action + " failed: audio unavailable");
                 Toast.makeText(this, R.string.msg_audio_unavailable, Toast.LENGTH_LONG).show();
                 return;
             }
-            Logx.i(TAG_UI, "start bpm=" + bpmText());
-            isRunning = true;
+            Logx.i(TAG_UI, action + " bpm=" + bpmText());
+            if (starting) {
+                isRunning = true;
+                elapsedSeconds = 0;
+            }
             isPaused = false;
-            elapsedSeconds = 0;
-            resetCadenceStats();
+            if (starting) resetCadenceStats();
             timerHandler.removeCallbacks(timerRunnable);
-            timerHandler.postDelayed(timerRunnable, 1000);
-            scheduleAutoLock();
-            maybeRequestPhonePermission();
-        } else if (isPaused) {
-            maybeRequestNotificationPermission();
-            if (!restoreAudioEngine(bpm, false)) {
-                Logx.w(TAG_UI, "resume failed: audio unavailable");
-                Toast.makeText(this, R.string.msg_audio_unavailable, Toast.LENGTH_LONG).show();
-                return;
-            }
-            Logx.i(TAG_UI, "resume bpm=" + bpmText());
-            isPaused = false;
             timerHandler.postDelayed(timerRunnable, 1000);
             scheduleAutoLock();
             maybeRequestPhonePermission();
@@ -836,6 +842,7 @@ public class MainActivity extends AppCompatActivity {
         timerHandler.removeCallbacks(timerRunnable);
         cancelAutoLock();
         cancelUnlockProgress();
+        flushPendingBpmSave();
         updateUI();
         MetronomeService.stopExplicitly(this);
         Toast.makeText(this, R.string.msg_stopped, Toast.LENGTH_SHORT).show();
