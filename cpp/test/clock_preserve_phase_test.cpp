@@ -67,14 +67,26 @@ int main() {
         if (err >= 0.005) gFails++;
     }
 
-    printf("[Test 4] PreservePhase from 100%% remaining after SetSampleRate\n");
+    printf("[Test 4] Clock(0) falls back to default sample rate\n");
     {
-        // 构造时 bpm_=180、fpt 已计算，所以这里特殊场景：用 0 sampleRate 构造
         Clock c(0);
-        c.SetSampleRate(kSR);                  // SetSampleRate 会重置相位为 fpt(180)=16000
-        // 直接验证 SetBPMPreservePhase 在 oldFpt>0 路径下也对（更实际的场景）
+        EXPECT_NEAR(c.GetFramesToNextTick(), 16000.0, 1e-6, "fallback 48000/180 -> fpt=16000");
         c.SetBPMPreservePhase(120.0);
         EXPECT_NEAR(c.GetFramesToNextTick(), 24000.0, 1e-6, "preserve-phase from 100% remaining");
+    }
+
+    printf("[Test 5] SetSampleRate keeps phase ratio\n");
+    {
+        Clock c(kSR);
+        c.SetBPM(120.0);
+        for (int i = 0; i < 12000; ++i) c.Advance();
+        EXPECT_NEAR(c.GetFramesToNextTick(), 12000.0, 1e-6, "before: remaining=12000 (50%)");
+
+        c.SetSampleRate(96000);
+        EXPECT_NEAR(c.GetFramesToNextTick(), 24000.0, 1e-6, "after 48k->96k: remaining=24000 (50% of 48000)");
+
+        c.SetSampleRate(0);
+        EXPECT_NEAR(c.GetFramesToNextTick(), 24000.0, 1e-6, "invalid sample rate ignored");
     }
 
     printf("\n=== %s (%d failures) ===\n", gFails == 0 ? "PASS" : "FAIL", gFails);

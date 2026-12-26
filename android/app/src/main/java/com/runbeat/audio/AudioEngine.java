@@ -134,7 +134,7 @@ public class AudioEngine {
         if (libraryLoaded) nativeSetChimeVolumeRaw(vol);
     }
 
-    /** 重音模式：0=全部重音 1=全部轻音 2=每 2 拍重音 3=每 4 拍重音 */
+    /** 重音模式：0=全部重音 1=全部轻音 2=每 2 拍重音 3=每 2 拍轻音 4=每 4 拍重音 5=每 4 拍轻音（越界回落 0） */
     public static void nativeSetAccentMode(int mode) {
         if (libraryLoaded) nativeSetAccentModeRaw(mode);
     }

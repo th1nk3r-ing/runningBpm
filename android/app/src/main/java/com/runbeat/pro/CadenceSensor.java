@@ -148,6 +148,9 @@ final class CadenceSensor implements SensorEventListener {
             Logx.w(TAG, String.format(Locale.US,
                     "rate rebalanced calibrated=%.1f actual=%.1f", calibratedHz, actualHz));
             calibratedHz = actualHz;
+        } else if (!inRange) {
+            Logx.w(TAG, String.format(Locale.US,
+                    "rate ignored out of range actual=%.1f", actualHz));
         }
         rateWindowStartNs = ts;
         rateSamples = 0;
