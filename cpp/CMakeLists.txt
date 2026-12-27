@@ -34,6 +34,10 @@ target_compile_features(runbeat_core INTERFACE cxx_std_17)
 if(ANDROID)
     # AAudio 驱动 + JNI 桥接
     add_library(runbeat SHARED aaudio_engine.cpp cadence_jni.cpp log_jni.cpp)
+    target_link_options(runbeat PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-z,common-page-size=16384"
+    )
     target_link_libraries(runbeat
         PRIVATE
         runbeat_core
