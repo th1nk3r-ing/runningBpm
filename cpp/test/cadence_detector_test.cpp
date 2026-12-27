@@ -170,26 +170,32 @@ void TestGapRecovery() {
     runner.Start(180.0);
     runner.Feed(6.0, running);
     const auto before = runner.detector.GetSnapshot();
+    const HistorySnapshot historyBefore = TakeHistory(runner.detector);
 
-    Signal idle;
-    idle.impactAmp = 0.0;
-    idle.swingAmp = 0.4;
-    idle.noiseAmp = 0.1;
-    runner.Feed(3.0, idle);
+    // 仅推进时间戳、不 Push，制造 2s 真实断流（>100ms）；t/age 不动以保持恢复期信号相位连续
+    runner.ts += 2 * kSecondNs;
+    runner.detector.Push(0.0f, 0.0f, 9.81f, runner.ts);
     const auto during = runner.detector.GetSnapshot();
+    const HistorySnapshot historyDuring = TakeHistory(runner.detector);
 
-    runner.Feed(6.0, running);
+    runner.Feed(5.0, running);
     const auto after = runner.detector.GetSnapshot();
+    const HistorySnapshot historyAfter = TakeHistory(runner.detector);
 
-    bool statsPreserved = after.steps > before.steps && after.steps > 0;
-    bool timeFrozen = during.activeSec - before.activeSec <= 1.6;
-    bool recovered = after.tracking && std::abs(after.cadenceSpm - 180.0) <= 3.0;
+    const bool statsFrozen = during.steps == before.steps && during.activeSec == before.activeSec;
+    const bool historyFrozen = historyBefore.valid > 0 && SameHistory(historyBefore, historyDuring);
+    const bool statsResumed = after.steps > before.steps && after.activeSec > before.activeSec;
+    const bool historyResumed = historyAfter.valid > historyBefore.valid;
+    const bool recovered = after.tracking && std::abs(after.cadenceSpm - 180.0) <= 3.0;
 
-    char detail[160];
-    std::snprintf(detail, sizeof(detail), "before=%lld during=%.1f after=%lld cadence=%.1f",
-                  before.steps, during.activeSec, after.steps, after.cadenceSpm);
-    Check("gap keeps stats", statsPreserved && timeFrozen, detail);
-    Check("gap recovers cadence", recovered, detail);
+    char detail[220];
+    std::snprintf(detail, sizeof(detail),
+                  "steps=%lld->%lld->%lld active=%.3f->%.3f->%.3f hist=%d->%d->%d cadence=%.1f",
+                  before.steps, during.steps, after.steps, before.activeSec, during.activeSec,
+                  after.activeSec, historyBefore.valid, historyDuring.valid, historyAfter.valid,
+                  after.cadenceSpm);
+    Check("gap keeps stats", before.tracking && statsFrozen && historyFrozen, detail);
+    Check("gap recovers cadence", recovered && statsResumed && historyResumed, detail);
 }
 
 void TestReset() {
@@ -200,9 +206,40 @@ void TestReset() {
     runner.detector.Reset();
 
     const auto snapshot = runner.detector.GetSnapshot();
-    float history[cadence::CadenceDetector::kHistorySize] = {};
+    float history[cadence::CadenceDetector::kHistorySize];
+    std::fill(std::begin(history), std::end(history), -1.0f);
     const int valid = runner.detector.CopyHistory(history, cadence::CadenceDetector::kHistorySize);
-    Check("reset clears", !snapshot.tracking && snapshot.steps == 0 && snapshot.activeSec == 0.0 && valid == 0);
+    const bool allZero = std::all_of(std::begin(history), std::end(history), [](float v) { return v == 0.0f; });
+    Check("reset clears", !snapshot.tracking && snapshot.steps == 0 && snapshot.activeSec == 0.0 && valid == 0 &&
+                                  allZero);
+
+    cadence::CadenceDetector empty;
+    float emptyHistory[cadence::CadenceDetector::kHistorySize];
+    std::fill(std::begin(emptyHistory), std::end(emptyHistory), -1.0f);
+    const int emptyValid = empty.CopyHistory(emptyHistory, cadence::CadenceDetector::kHistorySize);
+    const bool emptyZero =
+            std::all_of(std::begin(emptyHistory), std::end(emptyHistory), [](float v) { return v == 0.0f; });
+    char detail[160];
+    std::snprintf(detail, sizeof(detail), "resetValid=%d resetZero=%d emptyValid=%d emptyZero=%d", valid,
+                  allZero ? 1 : 0, emptyValid, emptyZero ? 1 : 0);
+    Check("empty history zeroed", valid == 0 && allZero && emptyValid == 0 && emptyZero, detail);
+
+    Runner preserved;
+    preserved.Start(180.0, 100.0);
+    preserved.detector.SetTarget(150.0);
+    preserved.detector.Reset();
+    const auto preservedReset = preserved.detector.GetSnapshot();
+    Signal preservedSignal;
+    preservedSignal.spmStart = 180.0;
+    preserved.Feed(6.0, preservedSignal);
+    const auto preservedAfter = preserved.detector.GetSnapshot();
+    char preserveDetail[160];
+    std::snprintf(preserveDetail, sizeof(preserveDetail), "target=%.1f tracking=%d cadence=%.1f",
+                  preservedReset.targetSpm, preservedAfter.tracking ? 1 : 0, preservedAfter.cadenceSpm);
+    Check("reset preserves target and rate",
+          preservedReset.targetSpm == 150.0 && preservedAfter.tracking &&
+                  std::abs(preservedAfter.cadenceSpm - 180.0) <= 3.0,
+          preserveDetail);
 }
 
 void TestTimestampJitter() {
@@ -280,6 +317,46 @@ void TestHistory() {
     char detail[128];
     std::snprintf(detail, sizeof(detail), "valid=%d newest=%.1f", valid, history[59]);
     Check("history filled", valid >= 9 && newestValid, detail);
+
+    std::array<float, cadence::CadenceDetector::kHistorySize> padded;
+    padded.fill(-1.0f);
+    const int paddedValid = runner.detector.CopyHistory(padded.data(), cadence::CadenceDetector::kHistorySize);
+    const int leadingZeros = cadence::CadenceDetector::kHistorySize - paddedValid;
+    const bool zerosOk = std::all_of(padded.begin(), padded.begin() + leadingZeros,
+                                     [](float v) { return v == 0.0f; });
+    bool copiedMatches = paddedValid == valid;
+    const int historyStart = cadence::CadenceDetector::kHistorySize - valid;
+    for (int i = 0; i < valid && copiedMatches; ++i) {
+        if (padded[leadingZeros + i] != history[historyStart + i]) copiedMatches = false;
+    }
+    char padDetail[160];
+    std::snprintf(padDetail, sizeof(padDetail), "valid=%d paddedValid=%d newest=%.1f", valid, paddedValid,
+                  padded[59]);
+    Check("history pads short with zeros",
+          paddedValid == valid && paddedValid < cadence::CadenceDetector::kHistorySize && zerosOk &&
+                  copiedMatches && padded.back() > 150.0f,
+          padDetail);
+
+    Runner wrapped;
+    Signal slow;
+    slow.spmStart = 160.0;
+    Signal fast;
+    fast.spmStart = 190.0;
+    wrapped.Start(160.0);
+    wrapped.Feed(30.0, slow);
+    wrapped.Feed(35.0, fast);
+
+    std::array<float, cadence::CadenceDetector::kHistorySize> ring;
+    ring.fill(-1.0f);
+    const int ringValid = wrapped.detector.CopyHistory(ring.data(), cadence::CadenceDetector::kHistorySize);
+    const bool ringInRange =
+            std::all_of(ring.begin(), ring.end(), [](float v) { return v > 150.0f && v < 210.0f; });
+    const bool ringOrdered = ring.front() > 150.0f && ring.front() < 175.0f && ring.back() > 180.0f &&
+                             ring.back() < 200.0f && ring.front() < ring.back();
+    char ringDetail[220];
+    std::snprintf(ringDetail, sizeof(ringDetail), "valid=%d first=%.1f last=%.1f inRange=%d ordered=%d",
+                  ringValid, ring.front(), ring.back(), ringInRange ? 1 : 0, ringOrdered ? 1 : 0);
+    Check("history ring wraps old to new", ringValid == 60 && ringInRange && ringOrdered, ringDetail);
 }
 
 void TestOutOfOrderIgnored() {
@@ -372,6 +449,51 @@ void TestCadenceRamp() {
     char detail[128];
     std::snprintf(detail, sizeof(detail), "cadence=%.1f expected=190", snapshot.cadenceSpm);
     Check("ramp follows", snapshot.tracking && std::abs(snapshot.cadenceSpm - 190.0) <= 4.0, detail);
+}
+
+void TestDeceleration() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 190.0;
+    signal.spmEnd = 160.0;
+    signal.rampStartSec = 2.0;
+    signal.rampEndSec = 7.0;
+    runner.Start(190.0);
+    runner.Feed(2.5, signal);
+    const auto early = runner.detector.GetSnapshot();
+    runner.Feed(11.5, signal);
+    const auto finalSnapshot = runner.detector.GetSnapshot();
+
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "early=%.1f final=%.1f tracking=%d steps=%lld",
+                  early.cadenceSpm, finalSnapshot.cadenceSpm, finalSnapshot.tracking ? 1 : 0,
+                  finalSnapshot.steps);
+    Check("decel follows", finalSnapshot.tracking && std::abs(finalSnapshot.cadenceSpm - 160.0) <= 4.0, detail);
+    Check("decel direction", early.tracking && early.cadenceSpm > finalSnapshot.cadenceSpm + 10.0, detail);
+}
+
+void TestStartFromStanding() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 170.0;
+    runner.Start(170.0);
+    const auto idle = runner.detector.GetSnapshot();
+    runner.Feed(1.5, signal);
+    const auto before2 = runner.detector.GetSnapshot();
+    runner.Feed(0.5, signal);
+    const auto at2 = runner.detector.GetSnapshot();
+    runner.Feed(1.0, signal);
+    const auto after2 = runner.detector.GetSnapshot();
+
+    char detail[220];
+    std::snprintf(detail, sizeof(detail), "idle=%.1f/%d before2=%.1f/%d at2=%.1f/%d after2=%.1f/%d",
+                  idle.cadenceSpm, idle.tracking ? 1 : 0, before2.cadenceSpm, before2.tracking ? 1 : 0,
+                  at2.cadenceSpm, at2.tracking ? 1 : 0, after2.cadenceSpm, after2.tracking ? 1 : 0);
+    Check("standing starts idle", !idle.tracking && idle.cadenceSpm == 0.0, detail);
+    Check("start reaches 170 by 2s",
+          before2.cadenceSpm > 0.0 && at2.tracking && at2.cadenceSpm > 0.0 &&
+                  std::abs(at2.cadenceSpm - 170.0) <= 5.0 && after2.tracking && after2.cadenceSpm > 0.0,
+          detail);
 }
 
 void TestHighCadenceRange() {
@@ -695,6 +817,8 @@ int main() {
     TestSpuriousArtifacts();
     TestWalkCadence();
     TestCadenceRamp();
+    TestDeceleration();
+    TestStartFromStanding();
     TestHighCadenceRange();
     TestMissedStartStep();
     TestSparseStepsTimeout();

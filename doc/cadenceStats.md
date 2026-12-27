@@ -261,7 +261,7 @@ public:
 - 启动后 1 秒内统计实际平均间隔，估算真实采样率；首个样本只作窗口起点不计入计数；偏差超过 20% 时调用 `setSampleRate` 重算带通，并在日志中记录请求值与实测值。校准状态跨 pause/resume 保留，基准为 native 当前实际生效采样率；首次校准不改变基准（未触发重算时），运行中偏离该基准超过 20% 且实测值在合法范围 50–2000 Hz 内时再次重算并 warn；首次与后续窗口的超范围实测值均只告警忽略，不更新基准。
 - `stop()` 先置 `running = false`、移除回调并等待在途回调结束，避免随后的 `reset` 被在途样本污染；传感器缺失或注册失败会锁存，只报一次 `error`，后续不再尝试启动。
 - 不申请 `ACTIVITY_RECOGNITION`，不使用 `TYPE_STEP_DETECTOR`；原始加速度计无需运行时权限。
-- 传感器不可用时 `isAvailable() == false`，主页面环形区显示不支持提示，其余功能正常。
+- 传感器不可用时 `CadenceSensor.isSupported() == false`（综合传感器存在性与 native 库可用性 `CadenceNative.isAvailable()`，勿混淆），运行中主页面环形区显示不支持提示，其余功能正常。
 
 ### 4.2 生命周期
 
@@ -305,8 +305,8 @@ JNI `pushRaw` 返回 `jboolean`；`snapshotRaw` 固定 10 字段，索引 9 为 
 - `CadenceChartView` 自绘 60 点曲线、目标虚线、渐变填充。
 - `CadenceStatsDialog` 承载面板，持有 1 s 刷新回调，关闭时移除；跟拍率按 `accuracyValid` 决定是否显示 `—`，当前偏差文本与配色按取整后的整数判定，native 不可用或目标 ≤ 0 时回退到当前 BPM。
 - `MainActivity` 在现有 1 s `timerRunnable` 内读取快照并刷新环形、步数；暂停/停止分支补一次刷新，避免停留在旧值。
-- 停止状态下环心显示目标 BPM，沿用 `tvBpm` 的点击弹窗与 `animateBpmChange`。
-- 锁定逻辑保持现有范围，环形、步数、统计入口不参与禁用。
+- 停止状态下 `tvPrimaryValue` 显示目标 BPM，`layoutCadenceTap` 点击打开 BPM 弹窗；`animateBpmChange` 在运行中缩放 `tvTargetValue`，停止态缩放 `tvPrimaryValue`。
+- 锁定范围按现状：禁用主界面 BPM 调节（含环心 `layoutCadenceTap` 弹窗）、音量、增益、启停、重启；环形、步数、统计入口正常刷新，设置抽屉（语言/主题/重音/音色/日志）不锁定。
 
 ### 4.5 日志
 
@@ -314,7 +314,7 @@ JNI `pushRaw` 返回 `jboolean`；`snapshotRaw` 固定 10 字段，索引 9 为 
 
 | 级别 | 事件 | 内容 |
 | --- | --- | --- |
-| `error` | 传感器缺失 / `registerListener` 失败 | 失败锁存，只报一次；界面同时落到「等待步伐」 |
+| `error` | 传感器缺失 / `registerListener` 失败 | 失败锁存，只报一次；传感器缺失时界面显示「本机不支持步频检测」（`msg_no_sensor` / `!cadenceSupported`），仅注册失败（`cadenceSupported` 仍为 true）显示等待步伐 |
 | `warn` | 实测采样率偏离 200 Hz / 当前生效采样率超过 20% | 首次 `rate rebalanced requested=… actual=…`，运行中 `rate rebalanced calibrated=… actual=…`；native 重算带通；超出 50–2000 Hz 记 `rate ignored out of range actual=…` 且不更新基准 |
 | `info` | 传感器起停、首次采样率校准 | `sensor started/stopped`、`rate calibrated requested=… actual=…`（仅首次） |
 | `info` | 跟踪边界 | `tracking acquired spm=… steps=…` / `tracking lost steps=… sec=…` |
@@ -325,9 +325,7 @@ JNI `pushRaw` 返回 `jboolean`；`snapshotRaw` 固定 10 字段，索引 9 为 
 
 ### 4.6 文案
 
-`values/strings.xml` 与 `values-en/strings.xml` 同步新增：
-
-`label_spm`、`label_target`、`label_delta`、`label_avg`、`label_max`、`label_accuracy`、`label_steps`、`label_elapsed`（“有效时长” / “Active Time”）、`label_waiting`、`label_no_sensor`、`label_stats`、`label_stats_title`、`label_trend_60s`、`msg_start_for_cadence`、`msg_paused`。
+步频相关文案（`label_*` / `msg_*` / `desc_cadence*`）在 `android/app/src/main/res/values/strings.xml` 与 `values-en/strings.xml` 成对同步，key 以资源文件为准。
 
 颜色新增 `cadence_warn` `#FFC107`、`cadence_bad` `#F44336`。
 
@@ -355,21 +353,21 @@ iOS 端尚未接入，当前仅 Android 实现；以下为设计复用规范。
 | --- | --- |
 | 120 / 150 / 180 / 210 SPM 稳态 | 收敛后误差 ≤ 2 |
 | 白噪声、静止 | `tracking == false`，`cadenceSpm == 0` |
-| 2 s 断流后恢复 | 时长与步数冻结后继续累计，不归零 |
-| `Reset()` | 全部字段归零 |
-| 采样间隔在 2.5–20 ms 间抖动 | 结果与稳定 5 ms 一致（±2） |
+| 2 s 断流后恢复 | 首样本时长/步数/历史冻结，恢复后继续累计不归零（180±3） |
+| `Reset()` | 跟踪/步数/有效时长/历史清零；Reset 后断言保留目标 BPM 与采样率，同时输出清零；Reset 后/空历史 CopyHistory 输出全零 |
+| 5 ms 基准 ±2.5 ms 抖动（2.5–7.5 ms 间隔） | 180±3 |
 | 目标切换 | 跟拍率按新目标继续累计 |
 | 离群间隔 | 单次 2 倍间隔不改变中位数结果，计入步数 |
 | 100 Hz 输入 | 带通按实测速率重算后仍保持 ±3 |
-| 步频斜坡 150→190 / 8s | 滞后 < 1.5s，终值 ±3 |
-| 冲刺 180→240 / 3s | 上升有界，峰值 ≤ 245，不超调 |
-| 减速 190→160 / 5s | 滞后 < 1.5s |
-| 停止 180→静止 | 2.5s 内失效，不回弹 |
-| 走路 110 SPM | 正常显示，不被下限裁剪 |
-| 粗差注入（2% 漏步 + 1% 双触发） | 显示 180±5，全程 ≤ 195 |
-| 起步（站立→170） | 2s 内出数，不爬坡 |
+| 步频斜坡 150→190 / 8s | 终值 190±4（不测滞后） |
+| 冲刺 180→240 / 3s | 终值 240±4，峰值 ≤245，每 0.5s 上升 ≤12 |
+| 减速 190→160 / 5s | 终值 160±4，2.5s 时高于终值 >10 |
+| 停止 180→静止 | 喂 3s 静止信号后 `!tracking && cadenceSpm == 0`；随后切 120 SPM，首值偏离旧 180 >10，终值 120±5 |
+| 走路 110 SPM | 110±4，不被下限裁剪 |
+| 粗差注入（170 SPM 每 3 拍额外冲击） | 终值 170±6，峰值 ≤190 |
+| 起步（站立→170） | 2s 时 tracking 且 170±5；1.5s 已非 0，3s 仍跟踪 |
 
-当前参数的回归基线：不应期 0.15 s、有效间隔 0.20–1.50 s、3 个有效间隔建立跟踪、2.5 s 无有效步点清除 episode。新增回归覆盖：240–260 SPM 稳态与抖动、起步漏第 2 步后收敛、稀疏步点超时退出、停止后换步频收敛、空闲后直接对齐新步频、无 Push 暂停保持统计与历史、连续 NaN 清除跟踪、运行中采样率变更与非法采样率拒绝、历史容量切片、`accuracyValid` 阈值、大时间戳跳变有界且不污染历史。
+当前参数的回归基线：不应期 0.15 s、有效间隔 0.20–1.50 s、3 个有效间隔建立跟踪、2.5 s 无有效步点清除 episode。新增回归覆盖：240–260 SPM 稳态与抖动、起步漏第 2 步后收敛、稀疏步点超时退出、停止后换步频收敛、空闲后直接对齐新步频、无 Push 暂停保持统计与历史、连续 NaN 清除跟踪、运行中采样率变更与非法采样率拒绝、真实 2s 断流冻结、CopyHistory 60s 回绕/前部补零/Reset 与空历史清零、减速 190→160、站立→170 起步、`accuracyValid` 阈值、大时间戳跳变有界且不污染历史。
 
 ### 6.2 真机验收
 

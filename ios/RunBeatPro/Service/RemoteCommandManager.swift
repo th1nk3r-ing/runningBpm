@@ -127,7 +127,7 @@ final class RemoteCommandManager {
     func updateNowPlaying(bpm: Double, elapsed: Int, isPaused: Bool) {
         let info: [String: Any] = [
             MPMediaItemPropertyTitle: "RunBeat Pro",
-            MPMediaItemPropertyArtist: "\(Int(bpm)) BPM · 跑步节拍器",
+            MPMediaItemPropertyArtist: "\(Int(bpm)) BPM",
             MPNowPlayingInfoPropertyElapsedPlaybackTime: TimeInterval(elapsed),
             MPMediaItemPropertyPlaybackDuration: TimeInterval(0),  // 直播/无限时长
             MPNowPlayingInfoPropertyPlaybackRate: isPaused ? 0.0 : 1.0,

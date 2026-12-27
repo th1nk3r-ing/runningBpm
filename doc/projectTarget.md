@@ -57,26 +57,7 @@ UI 采用高对比度深色模式，针对跑步时的身体晃动，点击区�
 
 #### 5.1 视觉布局图示
 
-```Plaintext
-┌──────────────────────────────────┐
-│  ● RUNNING (后台运行中)   🔒      │ ← 状态区：大图标显示，防误触锁定开关
-├──────────────────────────────────┤
-│                                  │
-│           00:32:18               │ ← 计时区：Monospace 字体，防止字符跳动
-│                                  │
-│               180                │ ← 核心区：全屏最显眼位置
-│               BPM                │
-│                                  │
-├──────────────────────────────────┤
-│    [-5]   [-1]   [+1]   [+5]     │ ← 调节区：44dp+ 点击热区，带震动反馈
-├──────────────────────────────────┤
-│                                  │
-│          START / PAUSE           │ ← 控制区：醒目品牌色按钮
-│                                  │
-├──────────────────────────────────┤
-│ Tick Vol: 80%  |  Accent: ON     │ ← 参数区：实时反映底层渲染器状态
-└──────────────────────────────────┘
-```
+Android 主界面（环形步频仪表、步数/统计入口、BPM 微调等）见 `doc/cadenceStats.md` §2.1；iOS 尚未接入步频，仍为 BPM 主界面。
 
 #### 5.2 交互逻辑细节
 
@@ -84,7 +65,7 @@ UI 采用高对比度深色模式，针对跑步时的身体晃动，点击区�
 
 常亮模式：运行期间请求 keepScreenOn，防止屏幕自动休眠。
 
-锁定逻辑：开启锁定后，屏蔽 BPM 调节、音量、倍率、重音、音色等参数控件，防止跑步时汗水或误触误操作。
+锁定逻辑：开启锁定后，Android 禁用主界面 BPM 调节（含环心弹窗入口）、音量、增益、启停、重启，环形、步数、统计仍刷新；iOS 禁用主界面 BPM、启停、重启、音量/增益（无步频页）；双端设置抽屉（语言/主题/重音/音色/日志）不锁定。
 
 ---
 
@@ -114,9 +95,9 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
 
 ### 8. 功能性模块设计
 
-* **整点报时**：
-  * 使用系统级精确闹钟（Android `ExactAlarm` / iOS `UNNotification`）触发信号。
-  * 信号通过 **SPSC Queue** 异步推送到音频线程。
+* **整点报时（PLANNED，未接线）**：
+  * 规划使用系统级精确闹钟（Android `ExactAlarm` / iOS `UNNotification`）触发信号，并经 **SPSC Queue** 异步推送到音频线程；系统调度与队列均尚未实现。
+  * 当前 core 仅以 `pendingChimeTriggers_` 原子计数触发（待接线）。
 
 * **音频路由监测**：
   * 实时监听蓝牙耳机插拔。
@@ -142,36 +123,31 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
 /cpp
   ├── CMakeLists.txt
   ├── aaudio_engine.cpp          // AudioEngine JNI 桥接 + AAudio 驱动
+  ├── cadence_jni.cpp            // 步频 JNI 桥接
   ├── log_jni.cpp                // Logx JNI 桥接
   ├── gen_wav.cpp                // WAV 资源离线生成工具
-  ├── /third_party/spdlog        // 日志库（v1.17.0，header-only）
-  └── /core (C++ Shared)
-        ├── Clock.hpp            // 倒计数式节拍时钟
-        ├── SamplePlayer.hpp     // Voice Pool 多复音播放器
-        ├── Limiter.hpp          // 软/硬限幅器
-        ├── AudioEngine.hpp      // 引擎状态机与完整 Pipeline
-        ├── Log.hpp              // 统一日志门面（三端共用级别/格式/sink）
-        └── WavLoader.hpp        // WAV 解析 + 重采样 + 生成
-/android
-  └── /app/src/main
-        ├── /java/com/runbeat/pro
-        │     ├── MainActivity.java      // UI 与交互逻辑
-        │     ├── MetronomeService.java  // 前台服务与保活（WakeLock）
-        │     └── PreferencesManager.java
-        ├── /java/com/runbeat/audio
-        │     └── AudioEngine.java       // JNI 接口声明
-        └── /assets/sounds/default
-              ├── tick_hi.wav
-              ├── tick_lo.wav
-              └── chime.wav
+  ├── third_party/spdlog         // 日志库（v1.17.0，header-only）
+  ├── core/                      // AudioEngine、CadenceDetector、Clock、Constants、Limiter、Log、SamplePlayer、WavLoader（.hpp，C++ Shared）
+  └── test/                      // 8 个 C++ 测试（*.cpp）
+/android/app/src/main
+  ├── java/com/runbeat/audio/    // AudioEngine.java、CadenceNative.java、Logx.java
+  ├── java/com/runbeat/pro/      // MainActivity、MetronomeService、PreferencesManager、AudioEngineRestorer、
+  │                              // CadenceSensor、CallStateMonitor、CadenceDisplay、CadenceRingView、CadenceChartView、CadenceStatsDialog
+  └── assets/
+        ├── chime.wav            // 位于 assets 根目录
+        ├── sounds/default/      // tick_hi.wav、tick_lo.wav
+        └── sounds/audios/       // 音色包 *.wav
 /ios
-  ├── project.yml                         // XcodeGen 工程配置（WAV 直接引用 Android assets/sounds）
+  ├── project.yml                // XcodeGen 工程配置（WAV 直接引用 Android assets/sounds）
   └── RunBeatPro
-        ├── App/                           // SwiftUI 入口、AudioSession 配置
-        ├── Bridge/AudioEngineBridge.mm    // Obj-C++、共享 C++ Core、RemoteIO
-        ├── Model/AppState.swift           // 应用状态与音频控制
-        ├── Service/                       // 偏好、触觉、锁屏命令
-        └── View/                          // SwiftUI 界面组件
+        ├── App/                 // SwiftUI 入口、AudioSession 配置
+        ├── Bridge/              // AudioEngineBridge.h/.mm（Obj-C++、共享 C++ Core、RemoteIO）
+        ├── Model/AppState.swift // 应用状态与音频控制（偏好/日志开关等状态在 AppState / AudioEngineBridge，不在 Service）
+        ├── Service/             // HapticManager.swift、RemoteCommandManager.swift
+        ├── View/                // SwiftUI 界面组件
+        ├── en.lproj/            // 英文本地化字符串（Localizable.strings）
+        ├── zh.lproj/            // 中文本地化字符串（Localizable.strings）
+        └── Info.plist
 ```
 
 ---
@@ -193,11 +169,11 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
 #### 11.2 级别与 tag
 
 * 级别：`trace/debug/info/warn/error/critical`，全局默认 `trace`，release 同样保留。门面入口：C++ 直连 `->trace/debug/info/warn/error/critical`；Android 为 `Logx.t/d/i/w/e`（`critical` 只有常量与 native 通道，无封装方法）；iOS 为 `logInfo/logWarn/logError`。
-* 级别口径：`error` 给「功能不可用」（样本加载失败、流 / AudioUnit 创建失败）；`warn` 给「降级但仍可用」（流断开待重建、EXCLUSIVE 回落 SHARED、会话被重置、启动/恢复失败后可重试）；`info` 给状态迁移与周期性观测（`RunBeat-Stats`、`RunBeat-XRun`、步频跟踪边界与会话小结）；`trace` 给高频数值（每拍、`nativeSetBpm`）；`debug` 给 1 Hz 级的采样行（步频汇总）。
-* tag 沿用原 logcat 标签：`RunBeat-Native`、`RunBeat-Beat`、`RunBeat-Stats`、`RunBeat-XRun`、`RunBeat-Service`、`RunBeat-Cadence`、`AudioEngineBridge`、`AudioUnit`、`AudioSession`、`RemoteCommand`。
+* 级别口径：`error` 给「功能不可用」（Android 样本加载失败、流 / AudioUnit 创建失败）；`warn` 给「降级但仍可用」（iOS 样本加载失败保留原音色/强拍、流断开待重建、EXCLUSIVE 回落 SHARED、会话被重置、启动/恢复失败后可重试）；`info` 给状态迁移与周期性观测（`RunBeat-Stats`、`RunBeat-XRun`、步频跟踪边界与会话小结）；`trace` 给高频数值（每拍、`nativeSetBpm`）；`debug` 给 1 Hz 级的采样行（步频汇总）。
+* tag 沿用原 logcat 标签：`RunBeat-Native`、`RunBeat-Beat`、`RunBeat-Stats`、`RunBeat-XRun`、`RunBeat-Service`、`RunBeat-Cadence`、`RunBeat-UI`、`AudioEngineBridge`、`AudioUnit`、`AudioSession`、`RemoteCommand`。
 * `AudioEngine` 不是门面 tag：只用于 `librunbeat.so` 加载失败时的 `android.util.Log` 兜底。
 * 步频链路走 `RunBeat-Cadence`：`info` 记传感器起停、首次采样率校准（`rate calibrated requested=… actual=…`）、`tracking acquired/lost`、会话小结；`warn` 记实测采样率偏离 200 Hz / 当前生效采样率 20% 以上触发的带通重算（首次 `rate rebalanced requested=…` / 运行中 `rate rebalanced calibrated=…`），超出 50–2000 Hz 记 `rate ignored out of range` 且不更新校准基准；`error` 记传感器缺失或注册失败；`debug` 记 1 Hz 汇总行（跟踪中 1 s、空闲 5 s，带 `cadence/avg/max/acc/steps/env/tracking` 与实际采样率）。会话小结在 START / RESTART / 各完全停止入口时各一条，只有步数大于 0 才写。
-* 用户操作统一走 `RunBeat-UI`：一次操作一条 `info`（`start/pause/resume/restart`、Android 额外的 `stop`、`bpm`、`volume`、`gain`、`accent`、`timbre`、`theme`、`language`、`lock`/`unlock`/`auto-lock`、`file log on/off`、权限结果），设置类用「值 + 名称」，失败分支走 `warn`。连续输入（BPM 长按、音量滑块）只在停手且值真的变化时记一条，不逐帧打点。
+* 用户操作统一走 `RunBeat-UI`：一次操作一条 `info`（双端共用：`start/pause/resume/restart`、`bpm`、`volume`、`gain`、`accent`、`timbre`、`theme`、`language`、`lock`/`unlock`/`auto-lock`、`file log on/off`；Android 额外：`stop`、`stats`、权限结果），设置类用「值 + 名称」，失败分支走 `warn`。连续输入（BPM 长按、音量滑块）只在停手且值真的变化时记一条，不逐帧打点。
 
 #### 11.3 sink
 
@@ -205,7 +181,7 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
 | --- | --- | --- |
 | Android | `android_sink`（tag = logger 名，只送原始 message） | `<filesDir>/logs/runbeat.log` |
 | iOS | 自绘 `os_log` sink（subsystem `com.runbeat.pro`，category = logger 名） | `Library/Caches/Logs/runbeat.log` |
-| host 测试 | 无系统日志落点（Linux 为 null sink，macOS 走 os_log） | 不写 |
+| host 测试 | Linux null sink；macOS OsLogSink | 仅 log_test 在临时目录落盘验证，其余不写 |
 
 iOS 级别映射：`trace/debug → OS_LOG_TYPE_DEBUG`，`info/warn → OS_LOG_TYPE_DEFAULT`（`info` 用 DEFAULT 是为了让 `log show` 事后可查），`err → ERROR`，`critical → FAULT`。
 
@@ -214,6 +190,8 @@ iOS 级别映射：`trace/debug → OS_LOG_TYPE_DEBUG`，`info/warn → OS_LOG_T
 文件 sink 挂在 spdlog 自带的 `dist_sink` 上：面板「日志写入文件」开关就是挂载/摘除子 sink。关闭后不再写入、也不新建文件（句柄保留到 `Shutdown`）；`Shutdown` 之后再打开开关不会重开文件，只有下一次 `Init` 才会按新目录建。打开时立即创建文件，所以「开着但还没写」会看到一个 0 字节的 `runbeat.log`。状态存 Android `SharedPreferences` 的 `log_to_file` / iOS `UserDefaults` 同名键，默认开启。
 
 #### 11.4 回调线程内的每拍打点
+
+当前每拍打点仅 Android 接线（`SetTickCallback` 生产代码仅 `cpp/aaudio_engine.cpp` 调用，另有 `cpp/test/engine_test.cpp` 测试调用；iOS 未注册每拍回调）；iOS 当前 realtime 路径只入队（`BeatQueueSink`，无 direct os_log），由 drain 线程写。本节的 Android logd / 双 sink / 250B 等细节是 Android 路径。
 
 `RunBeat-Beat` 是全链路唯一跑在音频回调里的日志，用途是核对「目标 BPM 是否精确打点」：逐拍记录 `beatSeq`、绝对帧位置与采样率，事后离线比对漂移。它是量测工具，不是业务日志，因此**刻意**留在回调线程内，中途不经过任何会阻塞的队列。
 

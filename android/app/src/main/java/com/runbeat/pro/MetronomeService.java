@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.IBinder;
@@ -81,7 +82,13 @@ public class MetronomeService extends Service {
 
     public static void stopExplicitly(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
-        boolean serviceActive = instance != null;
+        MetronomeService s = instance;
+        boolean serviceActive = s != null;
+        if (s != null) {
+            s.currentRunning = false;
+            s.currentPaused = false;
+            s.pausedByCall = false;
+        }
         SharedPreferences.Editor editor = prefs.edit()
                 .putBoolean(KEY_RUNNING, false)
                 .putBoolean(KEY_PAUSED, false)
@@ -310,17 +317,24 @@ public class MetronomeService extends Service {
     }
 
     private void updateNotification() {
+        createNotificationChannel();
         NotificationManager mgr = getSystemService(NotificationManager.class);
         if (mgr != null) mgr.notify(NOTIFICATION_ID, buildNotification());
     }
 
+    private Context localizedContext() {
+        Configuration config = new Configuration(getResources().getConfiguration());
+        config.setLocale(new Locale(preferences.getLanguage()));
+        return createConfigurationContext(config);
+    }
 
     private void createNotificationChannel() {
+        Context localized = localizedContext();
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
-                getString(R.string.notif_channel_name),
+                localized.getString(R.string.notif_channel_name),
                 NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription(getString(R.string.notif_channel_desc));
+        channel.setDescription(localized.getString(R.string.notif_channel_desc));
         NotificationManager mgr = getSystemService(NotificationManager.class);
         if (mgr != null) mgr.createNotificationChannel(channel);
     }
@@ -333,6 +347,7 @@ public class MetronomeService extends Service {
     }
 
     private Notification buildNotification() {
+        Context localized = localizedContext();
         Intent tapIntent = new Intent(this, MainActivity.class);
         tapIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(
@@ -340,13 +355,13 @@ public class MetronomeService extends Service {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
         String state = !currentRunning
-                ? getString(R.string.notif_state_stopped)
-                : currentPaused ? getString(R.string.notif_state_paused)
-                                : getString(R.string.notif_state_running);
+                ? localized.getString(R.string.notif_state_stopped)
+                : currentPaused ? localized.getString(R.string.notif_state_paused)
+                                : localized.getString(R.string.notif_state_running);
         String text = String.format(Locale.US, "%.1f BPM · %s", currentBpm, state);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle(getString(R.string.app_name))
+                .setContentTitle(localized.getString(R.string.app_name))
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentIntent(pendingIntent)
@@ -354,7 +369,7 @@ public class MetronomeService extends Service {
         // 用户离开 App 后，通知栏是唯一的停止入口。
         builder.addAction(new NotificationCompat.Action(
                 android.R.drawable.ic_menu_close_clear_cancel,
-                getString(R.string.notif_action_stop),
+                localized.getString(R.string.notif_action_stop),
                 buildStopPendingIntent()));
         return builder.build();
     }

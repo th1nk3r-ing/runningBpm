@@ -19,6 +19,8 @@ FOUNDATION_EXPORT NSString * const RunBeatAudioStateChangedNotification;
 - (void)handleAudioInterruptionBegan;
 - (void)handleAudioInterruptionEndedShouldResume:(BOOL)shouldResume;
 - (void)handleAudioRouteChange;
+/// 媒体服务重置后旧 AudioUnit 失效：丢弃 driver 并按新硬件重建（Paused/Idle 保持静默）。
+- (void)handleMediaServicesReset;
 
 - (void)setBpm:(double)bpm;
 - (void)setTickVolume:(double)vol;     // [0.0, 1.0]

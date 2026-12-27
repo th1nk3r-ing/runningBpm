@@ -20,3 +20,5 @@
 "log_on" = "开";
 "log_off" = "关";
 "desc_settings" = "打开设置";
+"desc_lock" = "锁定播放控制，防止误触";
+"desc_unlock" = "解锁";

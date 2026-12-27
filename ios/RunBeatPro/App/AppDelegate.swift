@@ -92,7 +92,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
         configureAudioSession()
         observeAudioSessionEvents()
         // 若正在运行，按新硬件重建 / 重启流（Paused/Idle 时保持不出声）。
-        AudioEngineBridge.shared().handleAudioRouteChange()
+        AudioEngineBridge.shared().handleMediaServicesReset()
         RemoteCommandManager.shared.refreshAvailability()
     }
 

@@ -201,6 +201,13 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     }];
 }
 
+- (void)handleMediaServicesReset {
+    [self _syncState:^() {
+        self->_driver = nil;
+        [self _attemptStreamRestartLockedWithNotify:YES];
+    }];
+}
+
 // 状态机内部实现：方法名 Locked 后缀即"必须在 _stateQueue 上运行"。
 
 /// 确保 driver 可用并按 _playbackIntent 启动。复用健康 driver，仅在缺失/!ready

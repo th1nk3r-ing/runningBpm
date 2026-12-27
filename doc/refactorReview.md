@@ -1,6 +1,6 @@
 # RunBeat Pro 重构 — 剩余状态与执行计划
 
-> 工作状态记录。最新提交：`c30e3f4`（Wave 2A）→ `e8a2560`（状态记录）→ `fc90780`（Wave 1）→ `8885c61`（首轮）；工作区干净，未 push。
+> 工作状态记录。最新提交：`a1747c9`（步频告警与文档修正）→ `0feffdc`（状态记录）→ `c30e3f4`（Wave 2A）→ `e8a2560`（状态记录）→ `fc90780`（Wave 1）→ `8885c61`（首轮）；本轮复审修复已应用到工作区（未提交），未 push。
 
 ## 已完成（不再展开）
 
@@ -35,12 +35,12 @@
 ### 行为/清理小项
 
 - **R33 余项（可选）**：`applyAccentColor` 动态设置状态栏颜色（行为变化，需主题手测）。
-- **B5（可选）**：包内 `PlaybackRuntimeStore`（只持有 `metronome_runtime` 键/校验）+ `pauseForInterruption`/`handleCallEnded` 两处 `commitPlaybackState()`；不做全入口 funnel、不合并两套 prefs。
-- **B7（可选结构）**：先补 `CadenceDetector` 60s 回绕/补零/capacity 边界测试，再私有 `HistoryRing`；`EpisodeState` 暂不做。
+- **B5（可选）**：包内 `PlaybackRuntimeStore`（只持有 `metronome_runtime` 键/校验）+ `pauseForInterruption`/`handleCallEnded` 两处 `persistPlaybackState()`；不做全入口 funnel、不合并两套 prefs。
+- **B7（可选结构）**：60s 回绕/补零/capacity 边界测试已在本次修复补齐；私有 `HistoryRing` 与 `EpisodeState` 仍可选/暂不做。
 - **B1（可选）**：`tools/check_resources.py` 轻量资源一致性校验（不做全量生成）。
 - **R13**：`Logx.t/TRACE/CRITICAL` 文档化门面，建议保留；若删需同步 `doc/projectTarget.md`。
 - **R3**：`Log.hpp Shutdown` 异常清理分支，建议不动；若清理先做异常安全重构（M，暂缓）。
-- **新线索**：Service 通知语言跟随系统 locale 而 Activity 跟随 prefs，可能中英不一致（尚未验证，先确认再决定）。
+- **新线索（本轮已修复，未提交）**：Service 通知/渠道语言改为跟随 App 语言，与 Activity 保持一致。
 
 ## 明确不做
 

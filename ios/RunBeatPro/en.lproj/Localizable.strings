@@ -20,3 +20,5 @@
 "log_on" = "ON";
 "log_off" = "OFF";
 "desc_settings" = "Open settings";
+"desc_lock" = "Lock playback controls to prevent accidental taps";
+"desc_unlock" = "Unlock";

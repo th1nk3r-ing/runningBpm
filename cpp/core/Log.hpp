@@ -298,7 +298,10 @@ inline void SetFileEnabled(bool enabled) noexcept {
     try {
         if (!enabled) {
             if (s.attached && s.file) {
-                s.file->flush();  // 摘挂前 flush，否则要等下次挂载才写出
+                try {
+                    s.file->flush();  // 摘挂前 flush，否则要等下次挂载才写出
+                } catch (...) {
+                }
                 s.gate->remove_sink(s.file);
             }
             s.attached = false;

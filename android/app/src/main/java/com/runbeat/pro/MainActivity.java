@@ -260,6 +260,11 @@ public class MainActivity extends AppCompatActivity {
             if (!restored) {
                 isRunning = false;
                 isPaused = false;
+                elapsedSeconds = 0;
+                timerHandler.removeCallbacks(timerRunnable);
+                cancelAutoLock();
+                MetronomeService.stopExplicitly(this);
+                updateUI();
                 Logx.w(TAG_UI, "restore failed: audio unavailable");
                 Toast.makeText(this, R.string.msg_audio_unavailable, Toast.LENGTH_LONG).show();
             }
@@ -299,7 +304,6 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         flushPendingBpmSave();
-        MetronomeService.removePlaybackStateListener(serviceStateListener);
         super.onPause();
     }
 
@@ -458,6 +462,12 @@ public class MainActivity extends AppCompatActivity {
                     return true;
             }
             return false;
+        });
+
+        btnLock.setOnLongClickListener(v -> {
+            if (!isLocked) return false;
+            startUnlockProgress();
+            return true;
         });
 
         btnStats.setOnClickListener(v -> {
@@ -869,6 +879,9 @@ public class MainActivity extends AppCompatActivity {
         if (!restoreAudioEngine(bpm, false)) {
             isRunning = false;
             isPaused = false;
+            elapsedSeconds = 0;
+            timerHandler.removeCallbacks(timerRunnable);
+            cancelAutoLock();
             MetronomeService.stopExplicitly(this);
             updateUI();
             Logx.w(TAG_UI, "restart failed: audio unavailable");

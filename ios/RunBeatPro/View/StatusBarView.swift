@@ -85,6 +85,17 @@ struct StatusBarView: View {
                     }
                 }
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(state.localized(state.isLocked ? "desc_unlock" : "desc_lock"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            if state.isLocked {
+                startUnlock()
+            } else {
+                state.isLocked = true
+                HapticManager.lockFeedback()
+            }
+        }
     }
 
     // MARK: -
