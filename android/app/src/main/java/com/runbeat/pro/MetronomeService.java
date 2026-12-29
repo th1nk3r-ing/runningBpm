@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
@@ -42,6 +43,8 @@ public class MetronomeService extends Service {
     private static final String KEY_PAUSED = "paused";
     private static final String KEY_PAUSED_BY_CALL = "paused_by_call";
     private static final String KEY_EXPLICIT_STOP = "explicit_stop";
+    private static final String KEY_ELAPSED_ACCUMULATED_MS = "elapsed_accumulated_ms";
+    private static final String KEY_ELAPSED_SEGMENT_START = "elapsed_segment_start_realtime";
 
     /** 播放状态观察者：来电暂停/恢复由 Service 驱动，Activity 据此同步 UI（主线程）。 */
     public interface PlaybackStateListener {
@@ -80,6 +83,40 @@ public class MetronomeService extends Service {
         return PreferencesManager.readBpm(prefs, false);
     }
 
+    public static long getElapsedMs(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
+        long accumulated = Math.max(0L, prefs.getLong(KEY_ELAPSED_ACCUMULATED_MS, 0L));
+        long segmentStart = prefs.getLong(KEY_ELAPSED_SEGMENT_START, -1L);
+        long now = SystemClock.elapsedRealtime();
+        if (segmentStart >= 0 && now >= segmentStart) {
+            accumulated += now - segmentStart;
+        }
+        return accumulated;
+    }
+
+    /** 按目标状态推进/冻结/清零持久化计时；elapsedRealtime 跨重启回退时丢弃失效段。 */
+    public static void syncElapsedClock(Context context, boolean running, boolean paused) {
+        SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
+        long accumulated = Math.max(0L, prefs.getLong(KEY_ELAPSED_ACCUMULATED_MS, 0L));
+        long segmentStart = prefs.getLong(KEY_ELAPSED_SEGMENT_START, -1L);
+        long now = SystemClock.elapsedRealtime();
+        if (!running) {
+            accumulated = 0L;
+            segmentStart = -1L;
+        } else if (paused) {
+            if (segmentStart >= 0) {
+                if (now >= segmentStart) accumulated += now - segmentStart;
+                segmentStart = -1L;
+            }
+        } else if (segmentStart < 0 || segmentStart > now) {
+            segmentStart = now;
+        }
+        prefs.edit()
+                .putLong(KEY_ELAPSED_ACCUMULATED_MS, accumulated)
+                .putLong(KEY_ELAPSED_SEGMENT_START, segmentStart)
+                .apply();
+    }
+
     public static void stopExplicitly(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
         MetronomeService s = instance;
@@ -92,7 +129,9 @@ public class MetronomeService extends Service {
         SharedPreferences.Editor editor = prefs.edit()
                 .putBoolean(KEY_RUNNING, false)
                 .putBoolean(KEY_PAUSED, false)
-                .putBoolean(KEY_PAUSED_BY_CALL, false);
+                .putBoolean(KEY_PAUSED_BY_CALL, false)
+                .putLong(KEY_ELAPSED_ACCUMULATED_MS, 0L)
+                .putLong(KEY_ELAPSED_SEGMENT_START, -1L);
         if (serviceActive) {
             editor.putBoolean(KEY_EXPLICIT_STOP, true);
         } else {
@@ -155,12 +194,36 @@ public class MetronomeService extends Service {
             if (!currentRunning) return;
             // 重建前刷新混音偏好，避免其它 App 已开始播放却仍重开 EXCLUSIVE
             AudioEngineRestorer.applyAudioSharingPreference(MetronomeService.this);
-            int xruns = AudioEngine.nativeGetXRunCount();
-            Logx.i("RunBeat-XRun", "xruns=" + xruns);
+            Logx.i("RunBeat-XRun", buildXRunLog(AudioEngine.nativeGetXRunCount()));
             AudioEngine.nativeRebuildStreamIfNeeded();
             streamHealthHandler.postDelayed(this, 1000);
         }
     };
+
+    private static String buildXRunLog(int xruns) {
+        String line = "xruns=" + xruns;
+        long[] stats = AudioEngine.nativeGetStreamStats();
+        if (stats == null || stats.length <= AudioEngine.STREAM_STAT_OPENED_NS) return line;
+        long callbacks = stats[AudioEngine.STREAM_STAT_CALLBACKS];
+        long totalFrames = stats[AudioEngine.STREAM_STAT_TOTAL_FRAMES];
+        long openedNs = stats[AudioEngine.STREAM_STAT_OPENED_NS];
+        long sampleRate = stats[AudioEngine.STREAM_STAT_SAMPLE_RATE];
+        long nowNs = System.nanoTime();
+        double elapsedSec = openedNs > 0 && nowNs > openedNs ? (nowNs - openedNs) / 1e9 : 0.0;
+        double callbacksPerSec = elapsedSec > 0.0 ? callbacks / elapsedSec : 0.0;
+        double framesPerSec = elapsedSec > 0.0 ? totalFrames / elapsedSec : 0.0;
+        double expectedFrames = elapsedSec * sampleRate;
+        double frameDelta = totalFrames - expectedFrames;
+        return String.format(Locale.US,
+                "%s callbacks=%d callbacksPerSec=%.1f framesPerSec=%.1f bufferFrames=%d "
+                        + "callbackFrames=%d/%d/%d sr=%d totalFrames=%d expectedFrames=%.0f frameDelta=%.0f",
+                line, callbacks, callbacksPerSec, framesPerSec,
+                stats[AudioEngine.STREAM_STAT_BUFFER_FRAMES],
+                stats[AudioEngine.STREAM_STAT_LAST_FRAMES],
+                stats[AudioEngine.STREAM_STAT_MIN_FRAMES],
+                stats[AudioEngine.STREAM_STAT_MAX_FRAMES],
+                sampleRate, totalFrames, expectedFrames, frameDelta);
+    }
 
     @Override
     public void onCreate() {
@@ -171,6 +234,7 @@ public class MetronomeService extends Service {
         currentBpm = getPersistedBpm(this);
         currentPaused = currentRunning && runtimePrefs.getBoolean(KEY_PAUSED, false);
         pausedByCall = currentRunning && runtimePrefs.getBoolean(KEY_PAUSED_BY_CALL, false);
+        if (currentRunning) syncElapsedClock(this, currentRunning, currentPaused);
         preferences = new PreferencesManager(this);
         cadenceSensor = new CadenceSensor(this);
         Logx.init(this, preferences.getLogToFile());
@@ -314,6 +378,7 @@ public class MetronomeService extends Service {
                 .putBoolean(KEY_PAUSED, currentPaused)
                 .putBoolean(KEY_PAUSED_BY_CALL, pausedByCall)
                 .apply();
+        syncElapsedClock(this, currentRunning, currentPaused);
     }
 
     private void updateNotification() {

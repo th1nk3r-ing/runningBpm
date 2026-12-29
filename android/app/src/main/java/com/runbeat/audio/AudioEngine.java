@@ -12,6 +12,16 @@ public class AudioEngine {
     public static final int STATE_RUNNING = 1;
     public static final int STATE_PAUSED = 2;
 
+    // nativeGetStreamStats 返回 long[] 的字段下标
+    public static final int STREAM_STAT_CALLBACKS = 0;
+    public static final int STREAM_STAT_TOTAL_FRAMES = 1;
+    public static final int STREAM_STAT_LAST_FRAMES = 2;
+    public static final int STREAM_STAT_MIN_FRAMES = 3;
+    public static final int STREAM_STAT_MAX_FRAMES = 4;
+    public static final int STREAM_STAT_SAMPLE_RATE = 5;
+    public static final int STREAM_STAT_BUFFER_FRAMES = 6;
+    public static final int STREAM_STAT_OPENED_NS = 7;
+
     private static boolean libraryLoaded;
     private static boolean initialized;
 
@@ -82,6 +92,8 @@ public class AudioEngine {
     private static native void nativeTriggerChimeRaw();
 
     private static native int nativeGetXRunCountRaw();
+
+    private static native long[] nativeGetStreamStatsRaw();
 
     private static native long nativeGetBeatSeqRaw();
 
@@ -159,6 +171,11 @@ public class AudioEngine {
     /** XRun（丢帧）累计次数；未开流或库未加载返回 -1。 */
     public static int nativeGetXRunCount() {
         return libraryLoaded ? nativeGetXRunCountRaw() : -1;
+    }
+
+    /** 流统计数组（字段下标见 STREAM_STAT_*）；库未加载返回 null。 */
+    public static long[] nativeGetStreamStats() {
+        return libraryLoaded ? nativeGetStreamStatsRaw() : null;
     }
 
     public static long nativeGetBeatSeq() {

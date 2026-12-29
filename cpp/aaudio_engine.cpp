@@ -4,10 +4,12 @@
 #include <android/api-level.h>
 #include <aaudio/AAudio.h>
 #include <dlfcn.h>
+#include <time.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -45,6 +47,31 @@ static std::atomic<bool> gStreamError{false};
 
 // 其它音频在播时（Java 侧 isMusicActive）固定 SHARED 混音，否则 EXCLUSIVE 优先
 static std::atomic<bool> gMixWithOthers{false};
+
+// 音频回调统计：仅无锁原子写，查询在主线程/非实时路径
+static std::atomic<std::uint64_t> gCallbackCount{0};
+static std::atomic<std::uint64_t> gCallbackFrames{0};
+static std::atomic<std::uint32_t> gCallbackLastFrames{0};
+static std::atomic<std::uint32_t> gCallbackMinFrames{std::numeric_limits<std::uint32_t>::max()};
+static std::atomic<std::uint32_t> gCallbackMaxFrames{0};
+static std::atomic<std::int64_t> gStreamOpenedMonotonicNs{0};
+static std::atomic<std::int32_t> gStreamBufferFrames{0};
+
+static std::int64_t MonotonicNowNs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<std::int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+
+static void ResetStreamStats() {
+    gCallbackCount.store(0, std::memory_order_relaxed);
+    gCallbackFrames.store(0, std::memory_order_relaxed);
+    gCallbackLastFrames.store(0, std::memory_order_relaxed);
+    gCallbackMinFrames.store(std::numeric_limits<std::uint32_t>::max(), std::memory_order_relaxed);
+    gCallbackMaxFrames.store(0, std::memory_order_relaxed);
+    gStreamOpenedMonotonicNs.store(0, std::memory_order_relaxed);
+    gStreamBufferFrames.store(0, std::memory_order_relaxed);
+}
 
 // WAV 失败时的 fallback；sampleRate 必须与流一致，否则音高/时长失真
 static void GenerateDefaultTickSamples(std::vector<float>& outTickHi,
@@ -173,6 +200,19 @@ static std::vector<float> gMonoBuf;
 
 static aaudio_data_callback_result_t dataCallback(
         AAudioStream* /*stream*/, void* /*userData*/, void* audioData, int32_t numFrames) {
+    const std::uint32_t frames = numFrames > 0 ? static_cast<std::uint32_t>(numFrames) : 0u;
+    gCallbackCount.fetch_add(1, std::memory_order_relaxed);
+    gCallbackFrames.fetch_add(frames, std::memory_order_relaxed);
+    gCallbackLastFrames.store(frames, std::memory_order_relaxed);
+    std::uint32_t minFrames = gCallbackMinFrames.load(std::memory_order_relaxed);
+    while (frames < minFrames &&
+           !gCallbackMinFrames.compare_exchange_weak(minFrames, frames, std::memory_order_relaxed)) {
+    }
+    std::uint32_t maxFrames = gCallbackMaxFrames.load(std::memory_order_relaxed);
+    while (frames > maxFrames &&
+           !gCallbackMaxFrames.compare_exchange_weak(maxFrames, frames, std::memory_order_relaxed)) {
+    }
+
     float* out = static_cast<float*>(audioData);
 
     if (gStreamChannels <= 1) {
@@ -290,6 +330,10 @@ static bool OpenStream() {
                                       requestedBufferFrames, bufferResult, bufferFrames);
     }
 
+    ResetStreamStats();
+    gStreamBufferFrames.store(bufferFrames, std::memory_order_relaxed);
+    gStreamOpenedMonotonicNs.store(MonotonicNowNs(), std::memory_order_relaxed);
+
     beat::log::Get(kLogTag)->info("stream opened: {} Hz, {} ch, {} mode, burst={}, buffer={}",
                                   gStreamSampleRate, gStreamChannels,
                                   AAudioStream_getSharingMode(gStream) == AAUDIO_SHARING_MODE_EXCLUSIVE
@@ -304,6 +348,7 @@ static void CloseStream() {
         AAudioStream_requestStop(gStream);
         AAudioStream_close(gStream);
         gStream = nullptr;
+        ResetStreamStats();
         beat::log::Get(kLogTag)->info("stream closed");
     }
 }
@@ -480,6 +525,31 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_runbeat_audio_AudioEngine_nativeGetXRunCountRaw(JNIEnv* /*env*/, jclass /*clazz*/) {
     if (gStream == nullptr) return -1;
     return static_cast<jint>(AAudioStream_getXRunCount(gStream));
+}
+
+/** 流统计：callbacks, totalFrames, lastFrames, minFrames, maxFrames, sampleRate, bufferFrames, openedMonotonicNs。 */
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_runbeat_audio_AudioEngine_nativeGetStreamStatsRaw(JNIEnv* env, jclass /*clazz*/) {
+    constexpr jsize kFields = 8;
+    const std::uint64_t callbacks = gCallbackCount.load(std::memory_order_relaxed);
+    const std::uint32_t minFrames = callbacks == 0
+            ? 0
+            : gCallbackMinFrames.load(std::memory_order_relaxed);
+    const jlong values[kFields] = {
+            static_cast<jlong>(callbacks),
+            static_cast<jlong>(gCallbackFrames.load(std::memory_order_relaxed)),
+            static_cast<jlong>(gCallbackLastFrames.load(std::memory_order_relaxed)),
+            static_cast<jlong>(minFrames),
+            static_cast<jlong>(gCallbackMaxFrames.load(std::memory_order_relaxed)),
+            static_cast<jlong>(gStreamSampleRate),
+            static_cast<jlong>(gStreamBufferFrames.load(std::memory_order_relaxed)),
+            static_cast<jlong>(gStreamOpenedMonotonicNs.load(std::memory_order_relaxed)),
+    };
+    jlongArray out = env->NewLongArray(kFields);
+    if (out != nullptr) {
+        env->SetLongArrayRegion(out, 0, kFields, values);
+    }
+    return out;
 }
 
 extern "C" JNIEXPORT jlong JNICALL
