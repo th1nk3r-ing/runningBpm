@@ -560,7 +560,7 @@ void TestSparseStepsTimeout() {
     Check("sparse steps leave tracking", !after.tracking && after.cadenceSpm == 0.0, detail);
 }
 
-void TestShortIntervalsExpire() {
+void TestShortIntervalsRejected() {
     Runner runner;
     Signal running;
     running.spmStart = 180.0;
@@ -574,13 +574,54 @@ void TestShortIntervalsExpire() {
     artifacts.spuriousEvery = 1;
     runner.Feed(4.0, artifacts);
     const auto after = runner.detector.GetSnapshot();
+    const long long addedSteps = after.steps - before.steps;
+    const double activeDelta = after.activeSec - before.activeSec;
+    char detail[200];
+    std::snprintf(detail, sizeof(detail),
+                  "before=%d after=%d cadence=%.1f addedSteps=%lld activeDelta=%.2f",
+                  before.tracking ? 1 : 0, after.tracking ? 1 : 0, after.cadenceSpm, addedSteps, activeDelta);
+    Check("short intervals rejected",
+          before.tracking && after.tracking && std::abs(after.cadenceSpm - 180.0) <= 3.0 &&
+                  addedSteps == 12 && activeDelta >= 3.5,
+          detail);
+}
+
+void TestHighCadenceShortArtifacts() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 260.0;
+    signal.spuriousDelaySec = 0.16;
+    signal.spuriousEvery = 1;
+    runner.Start(260.0);
+    runner.Feed(12.0, signal);
+
+    const auto snapshot = runner.detector.GetSnapshot();
+    const long long expected = 12 * 260 / 60;
+    char detail[200];
+    std::snprintf(detail, sizeof(detail), "tracking=%d cadence=%.1f steps=%lld expected=%lld",
+                  snapshot.tracking ? 1 : 0, snapshot.cadenceSpm, snapshot.steps, expected);
+    Check("high cadence short artifacts",
+          snapshot.tracking && std::abs(snapshot.cadenceSpm - 260.0) <= 4.0 &&
+                  snapshot.steps >= expected - 2 && snapshot.steps <= expected + 1,
+          detail);
+}
+
+void TestResetDirtyFirstStep() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(6.0, signal);
+    runner.detector.Reset();
+    runner.Feed(3.0, signal);
+
+    const auto snapshot = runner.detector.GetSnapshot();
     char detail[160];
-    std::snprintf(detail, sizeof(detail), "before=%d after=%d cadence=%.1f steps=%lld activeDelta=%.2f",
-                  before.tracking ? 1 : 0, after.tracking ? 1 : 0, after.cadenceSpm, after.steps,
-                  after.activeSec - before.activeSec);
-    Check("short intervals expire episode",
-          before.tracking && !after.tracking && after.cadenceSpm == 0.0 &&
-                  after.steps >= before.steps + 10 && after.activeSec - before.activeSec <= 1.6,
+    std::snprintf(detail, sizeof(detail), "tracking=%d cadence=%.1f steps=%lld",
+                  snapshot.tracking ? 1 : 0, snapshot.cadenceSpm, snapshot.steps);
+    Check("reset dirty first step",
+          snapshot.tracking && std::abs(snapshot.cadenceSpm - 180.0) <= 4.0 &&
+                  snapshot.steps >= 8 && snapshot.steps <= 10,
           detail);
 }
 
@@ -822,7 +863,9 @@ int main() {
     TestHighCadenceRange();
     TestMissedStartStep();
     TestSparseStepsTimeout();
-    TestShortIntervalsExpire();
+    TestShortIntervalsRejected();
+    TestHighCadenceShortArtifacts();
+    TestResetDirtyFirstStep();
     TestStopThenNewCadence();
     TestIdleSwitchToFaster();
     TestPauseWithoutPush();

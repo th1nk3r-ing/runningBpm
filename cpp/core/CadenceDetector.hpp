@@ -87,8 +87,7 @@ private:
     static constexpr double kRearmRatio = 0.25;
     static constexpr double kMinImpactMps2 = 0.6;   // 绝对门限：静止/噪声不产生步点
     static constexpr double kRearmFloorMps2 = 0.2;
-    static constexpr double kBlankSec = 0.10;       // 步点后暂停重新武装，避免冲击内部次级波峰重复触发
-    static constexpr double kRefractorySec = 0.15;
+    static constexpr double kBlankSec = 0.10;       // 触发后暂停重新武装，避免冲击内部次级波峰重复触发
     static constexpr double kMinIntervalSec = 0.20;
     static constexpr double kMaxIntervalSec = 1.50;
     static constexpr double kMaxGapSec = 0.10;      // 相邻样本连续性阈值（≥50Hz 正常采样均小于此值）
@@ -298,9 +297,13 @@ private:
             fraction = std::clamp(fraction, 0.0, 1.0);
             const auto stepNs = prevTsNs_ +
                                 static_cast<std::int64_t>(fraction * static_cast<double>(tsNanos - prevTsNs_));
-            if (OnStep(stepNs)) {
-                armed_ = false;
-                blankUntilNs_ = stepNs + static_cast<std::int64_t>(kBlankSec * kNanosPerSec);
+            armed_ = false;
+            blankUntilNs_ = stepNs + static_cast<std::int64_t>(kBlankSec * kNanosPerSec);
+            if (!OnStep(stepNs)) {
+                // 被拒的短间隔触发不能把 blank 推过下一合法步
+                const std::int64_t cap =
+                        lastStepNs_ + static_cast<std::int64_t>(kMinIntervalSec * kNanosPerSec);
+                if (blankUntilNs_ > cap) blankUntilNs_ = cap;
             }
         } else if (tsNanos >= blankUntilNs_ && rectified <= rearm) {
             armed_ = true;
@@ -334,7 +337,7 @@ private:
             return true;
         }
         const double dt = static_cast<double>(stepNs - lastStepNs_) * 1e-9;
-        if (dt < kRefractorySec) return false;
+        if (dt < kMinIntervalSec) return false;
 
         ++steps_;
         lastStepNs_ = stepNs;
@@ -342,12 +345,8 @@ private:
             ClearEpisodeLocked();
             return true;
         }
-        if (dt >= kMinIntervalSec) {
-            lastValidStepNs_ = stepNs;
-            AddInterval(dt);
-        } else {
-            consecutiveOutliers_ = 0;
-        }
+        lastValidStepNs_ = stepNs;
+        AddInterval(dt);
         return true;
     }
 
