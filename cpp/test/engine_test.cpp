@@ -2,6 +2,7 @@
 
 #include "../core/AudioEngine.hpp"
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cmath>
 #include <cstdint>
@@ -208,6 +209,180 @@ bool TestPauseDropsPendingChime() {
 }
 
 
+struct LoadingTimelineContext {
+    AudioEngine* engine = nullptr;
+    std::uint64_t bufferStart = 0;
+    std::vector<std::uint64_t> beatSeqs;
+    std::vector<std::uint64_t> beatFrames;
+    std::atomic<bool> inFirstBeat{false};
+    std::atomic<bool> loaderStarted{false};
+};
+
+void RecordBeatAndBlockFirst(void* userData, std::uint64_t beatSeq,
+                             std::uint64_t framePos, int /*sampleRate*/) {
+    auto* ctx = static_cast<LoadingTimelineContext*>(userData);
+    ctx->beatSeqs.push_back(beatSeq);
+    ctx->beatFrames.push_back(framePos);
+    if (beatSeq == 1) {
+        ctx->inFirstBeat.store(true, std::memory_order_release);
+        while (!ctx->loaderStarted.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        // 等 loader 真正进入 BeginSampleUpdate 置 loading_（此时它在等本回调退出）
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!ctx->engine->IsLoading() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+    }
+}
+
+bool TestLoadingPreservesTimeline() {
+    constexpr int kSampleRate = 24000;
+    constexpr double kBpm = 60.0;
+    constexpr int kBeatFrames = 24000;
+    constexpr int kSkipFrames = 36000;  // 1.5 拍：加载静音期间越过一拍
+
+    AudioEngine engine;
+    constexpr float kTick[] = {1.0f};
+    engine.LoadSoundPack(kTick, 1, kTick, 1);
+    engine.SetTickVolume(1.0);
+    engine.SetOutputGain(1.0);
+    engine.SetSampleRate(kSampleRate);
+
+    LoadingTimelineContext ctx;
+    ctx.engine = &engine;
+    engine.SetTickCallback(&RecordBeatAndBlockFirst, &ctx);
+
+    // 大样本让加载窗口足够长，确保后续回调命中 TryEnter 拒绝路径
+    std::vector<float> huge(2000000, 0.25f);
+    std::vector<float> hugeLo(2000000, 0.25f);
+    std::atomic<bool> loaderDone{false};
+    std::thread loader([&] {
+        while (!ctx.inFirstBeat.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        ctx.loaderStarted.store(true, std::memory_order_release);
+        engine.LoadSoundPack(huge.data(), huge.size(), hugeLo.data(), hugeLo.size());
+        loaderDone.store(true, std::memory_order_release);
+    });
+
+    engine.Start(kBpm);
+
+    std::vector<float> firstChunk(kBeatFrames, 0.0f);
+    std::vector<float> skipped(kSkipFrames, 0.0f);
+    std::vector<float> afterLoad(kBeatFrames, 0.0f);
+    ctx.bufferStart = 0;
+    engine.OnAudioCallback(firstChunk.data(), kBeatFrames);
+
+    ctx.bufferStart = kBeatFrames;
+    engine.OnAudioCallback(skipped.data(), kSkipFrames);
+    bool skippedSilent = true;
+    for (float sample : skipped) skippedSilent = skippedSilent && sample == 0.0f;
+    const bool noBeatWhileLoading = ctx.beatFrames.size() == 1;
+
+    while (!loaderDone.load(std::memory_order_acquire)) std::this_thread::yield();
+    loader.join();
+
+    ctx.bufferStart = kBeatFrames + kSkipFrames;
+    engine.OnAudioCallback(afterLoad.data(), kBeatFrames);
+    const int firstSignalAfterLoad = FirstSignalFrame(afterLoad);
+
+    const bool beatGridOk =
+            ctx.beatFrames.size() == 2 &&
+            ctx.beatSeqs[0] == 1 && ctx.beatFrames[0] == kBeatFrames - 1 &&
+            ctx.beatSeqs[1] == 3 && ctx.beatFrames[1] == 3 * kBeatFrames - 1 &&
+            ctx.beatFrames[1] >= ctx.bufferStart &&
+            ctx.beatFrames[1] < ctx.bufferStart + kBeatFrames &&
+            firstSignalAfterLoad == kBeatFrames * 3 - 1 - static_cast<int>(ctx.bufferStart);
+    // 加载后原子 BPM 仍应在后续正常回调生效（保持相位：半拍处换速 → 剩余半拍按新拍长）
+    engine.SetBpm(120.0);
+    std::vector<float> faster(12000, 0.0f);
+    ctx.bufferStart = kBeatFrames + kSkipFrames + kBeatFrames;
+    engine.OnAudioCallback(faster.data(), 12000);
+    const bool bpmApplied = ctx.beatFrames.size() == 3 &&
+            ctx.beatSeqs[2] == 4 && ctx.beatFrames[2] == 89999;
+    engine.Stop();
+
+    const bool passed = skippedSilent && noBeatWhileLoading && beatGridOk && bpmApplied;
+    printf("Loading preserves timeline: skippedSilent=%s noBeatWhileLoading=%s "
+           "beatGrid=%s (beats=%zu, frames=[%llu,%llu]) bpmApplied=%s: %s\n",
+           skippedSilent ? "yes" : "no", noBeatWhileLoading ? "yes" : "no",
+           beatGridOk ? "yes" : "no", ctx.beatFrames.size(),
+           ctx.beatFrames.size() > 0 ? static_cast<unsigned long long>(ctx.beatFrames[0]) : 0ULL,
+           ctx.beatFrames.size() > 1 ? static_cast<unsigned long long>(ctx.beatFrames[1]) : 0ULL,
+           bpmApplied ? "yes" : "no", passed ? "PASS" : "FAIL");
+    return passed;
+}
+
+bool TestPauseStopsVoices() {
+    constexpr int kSampleRate = 48000;
+    constexpr int kBeatFrames = 48000;
+    std::vector<float> longTick(200000, 0.5f);
+
+    AudioEngine engine;
+    engine.LoadSoundPack(longTick.data(), longTick.size(), longTick.data(), longTick.size());
+    engine.SetTickVolume(1.0);
+    engine.SetOutputGain(1.0);
+    engine.SetSampleRate(kSampleRate);
+    engine.Start(60.0);
+
+    std::vector<float> beat1(kBeatFrames, 0.0f);
+    engine.OnAudioCallback(beat1.data(), kBeatFrames);
+    std::vector<float> tail(100, 0.0f);
+    engine.OnAudioCallback(tail.data(), 100);
+    const bool played = FirstSignalFrame(beat1) == kBeatFrames - 1 &&
+                        FirstSignalFrame(tail) == 0;
+
+    engine.Pause();
+    std::vector<float> paused1(256, 0.0f);
+    std::vector<float> paused2(128, 0.0f);
+    engine.OnAudioCallback(paused1.data(), 256);
+    engine.OnAudioCallback(paused2.data(), 128);
+    bool pausedSilent = true;
+    for (float sample : paused1) pausedSilent = pausedSilent && sample == 0.0f;
+    for (float sample : paused2) pausedSilent = pausedSilent && sample == 0.0f;
+
+    engine.Resume();
+    std::vector<float> afterResume(100, 0.0f);
+    engine.OnAudioCallback(afterResume.data(), 100);
+    bool resumeSilent = true;
+    for (float sample : afterResume) resumeSilent = resumeSilent && sample == 0.0f;
+
+    // 走到第 2 拍触发新样本（当前已成功渲染 48000+100+100 帧）
+    const int toBeat2 = 2 * kBeatFrames - (kBeatFrames + 100 + 100);
+    std::vector<float> secondBeat(toBeat2, 0.0f);
+    engine.OnAudioCallback(secondBeat.data(), toBeat2);
+    const bool secondBeatPlays = FirstSignalFrame(secondBeat) == toBeat2 - 1;
+
+    // 无回调的暂停（流直接停止）后 Resume 首帧仍必须清掉旧 voice
+    std::vector<float> tail2(50, 0.0f);
+    engine.OnAudioCallback(tail2.data(), 50);
+    engine.Pause();
+    engine.Resume();
+    std::vector<float> afterSilentPause(64, 0.0f);
+    engine.OnAudioCallback(afterSilentPause.data(), 64);
+    bool silentPauseOk = true;
+    for (float sample : afterSilentPause) silentPauseOk = silentPauseOk && sample == 0.0f;
+
+    // 再验证下一拍仍能正常出声（已成功渲染 96000+50+64 帧）
+    const int toBeat3 = 3 * kBeatFrames - (2 * kBeatFrames + 50 + 64);
+    std::vector<float> thirdBeat(toBeat3, 0.0f);
+    engine.OnAudioCallback(thirdBeat.data(), toBeat3);
+    const bool thirdBeatPlays = FirstSignalFrame(thirdBeat) == toBeat3 - 1;
+    engine.Stop();
+
+    const bool passed = played && pausedSilent && resumeSilent &&
+                        secondBeatPlays && silentPauseOk && thirdBeatPlays;
+    printf("Pause stops voices: played=%s pausedSilent=%s resumeSilent=%s "
+           "secondBeat=%s silentPause=%s thirdBeat=%s: %s\n",
+           played ? "yes" : "no", pausedSilent ? "yes" : "no",
+           resumeSilent ? "yes" : "no", secondBeatPlays ? "yes" : "no",
+           silentPauseOk ? "yes" : "no", thirdBeatPlays ? "yes" : "no",
+           passed ? "PASS" : "FAIL");
+    return passed;
+}
+
+
 struct BeatFrames {
     std::vector<std::uint64_t> frames;
 };
@@ -264,6 +439,8 @@ int main() {
     const bool clockUpdatesOk = TestDeferredClockUpdates();
     const bool concurrentClockControlOk = TestConcurrentClockControl();
     const bool pauseDropsChimeOk = TestPauseDropsPendingChime();
+    const bool loadingTimelineOk = TestLoadingPreservesTimeline();
+    const bool pauseStopsVoicesOk = TestPauseStopsVoices();
     const bool accentPatternOk = TestAccentPattern();
     constexpr int kSampleRate = 48000;
     constexpr double kBPM = 150.0;
@@ -319,7 +496,8 @@ int main() {
            analysis.maxJitter, jitterOk ? "PASS" : "FAIL");
 
     const bool allPass = countOk && jitterOk && clockUpdatesOk &&
-                         concurrentClockControlOk && pauseDropsChimeOk && accentPatternOk;
+                         concurrentClockControlOk && pauseDropsChimeOk &&
+                         loadingTimelineOk && pauseStopsVoicesOk && accentPatternOk;
     printf("\n=== %s ===\n", allPass ? "ALL PASS" : "FAILURES DETECTED");
     return allPass ? 0 : 1;
 }

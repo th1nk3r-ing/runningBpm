@@ -278,14 +278,23 @@ static bool OpenStream() {
     gEngine.SetSampleRate(gStreamSampleRate);
 
     // 2 burst 缓冲降低 underrun
-    int32_t framesPerBurst = AAudioStream_getFramesPerBurst(gStream);
-    AAudioStream_setBufferSizeInFrames(gStream, framesPerBurst * 2);
+    const int32_t framesPerBurst = AAudioStream_getFramesPerBurst(gStream);
+    const int32_t requestedBufferFrames = framesPerBurst * 2;
+    const aaudio_result_t bufferResult =
+            AAudioStream_setBufferSizeInFrames(gStream, requestedBufferFrames);
+    const int32_t bufferFrames = bufferResult >= 0
+            ? bufferResult
+            : AAudioStream_getBufferSizeInFrames(gStream);
+    if (bufferResult < 0) {
+        beat::log::Get(kLogTag)->warn("setBufferSizeInFrames({}) failed: {}, actual buffer={}",
+                                      requestedBufferFrames, bufferResult, bufferFrames);
+    }
 
-    beat::log::Get(kLogTag)->info("stream opened: {} Hz, {} ch, {} mode, burst={}",
+    beat::log::Get(kLogTag)->info("stream opened: {} Hz, {} ch, {} mode, burst={}, buffer={}",
                                   gStreamSampleRate, gStreamChannels,
                                   AAudioStream_getSharingMode(gStream) == AAUDIO_SHARING_MODE_EXCLUSIVE
                                       ? "EXCLUSIVE" : "SHARED",
-                                  framesPerBurst);
+                                  framesPerBurst, bufferFrames);
 
     return true;
 }

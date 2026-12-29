@@ -83,14 +83,21 @@ public:
         state_.store(State::Idle, std::memory_order_release);
         pendingChimeTriggers_.store(0, std::memory_order_relaxed);
         SampleUpdateScope scope(*this);
+        // 加载拒绝回调不进入 activeCallbacks_，但可能仍在推进时钟/帧轴；等它们全部退出再返回。
+        while (callbacksInFlight_.load(std::memory_order_seq_cst) != 0) {
+            std::this_thread::yield();
+        }
         tickPlayer_.Stop();
         tickLoPlayer_.Stop();
         chimePlayer_.Stop();
+        pauseVoiceResetPending_.store(false, std::memory_order_release);
     }
 
     void Pause() noexcept {
         state_.store(State::Paused, std::memory_order_release);
         pendingChimeTriggers_.store(0, std::memory_order_relaxed);
+        // 流可能暂停后不再回调，由下一次音频回调（含 Resume 后首个）停止并清空 voice
+        pauseVoiceResetPending_.store(true, std::memory_order_release);
     }
 
     void Resume() noexcept {
@@ -151,6 +158,10 @@ public:
         return beatSeq_.load(std::memory_order_relaxed);
     }
 
+    [[nodiscard]] bool IsLoading() const noexcept {
+        return loading_.load(std::memory_order_acquire);
+    }
+
     /** 每拍回调（音频线程内同步调用，beatSeq 从 1 起）。注册信息用 seqlock 发布：
      *  奇数→写字段→偶数，读侧校验前后序号一致，避免指针成对性被撕裂；写侧无互斥，调用方需保证单线程。 */
     using TickCallback = void (*)(void* userData, std::uint64_t beatSeq,
@@ -178,6 +189,13 @@ public:
     }
 
     void OnAudioCallback(float* out, int numFrames) noexcept {
+        struct CallbackFlightGuard {
+            std::atomic<unsigned>& count;
+            explicit CallbackFlightGuard(std::atomic<unsigned>& c) noexcept : count(c) {
+                count.fetch_add(1, std::memory_order_seq_cst);
+            }
+            ~CallbackFlightGuard() { count.fetch_sub(1, std::memory_order_seq_cst); }
+        } callbackFlightGuard{callbacksInFlight_};
         // 标记当前线程在音频回调内：Load* 据此拒绝更新（否则会等自己退出 → 死锁）
         struct AudioThreadScope {
             AudioThreadScope() noexcept { inAudioCallback_ = true; }
@@ -196,31 +214,29 @@ public:
         RealtimeSection section;
         if (!section.TryEnter(loading_, activeCallbacks_)) {
             WriteSilence(out, numFrames);
+            // 加载期间真实流仍在消耗帧数：运行中先应用挂起参数，再推进相位与帧轴；
+            // 跨过的拍点保留绝对序号（不回调/不发声），Paused/Idle 保持冻结。
+            if (state_.load(std::memory_order_acquire) == State::Running) {
+                ApplyPendingParameters();
+                for (int i = 0; i < numFrames; ++i) {
+                    if (clock_.Advance()) beatSeq_.fetch_add(1, std::memory_order_relaxed);
+                }
+                framesRendered_.fetch_add(static_cast<std::uint64_t>(numFrames),
+                                          std::memory_order_relaxed);
+            }
             return;
+        }
+        if (pauseVoiceResetPending_.exchange(false, std::memory_order_acq_rel)) {
+            tickPlayer_.Stop();
+            tickLoPlayer_.Stop();
+            chimePlayer_.Stop();
         }
         if (state_.load(std::memory_order_acquire) != State::Running) {
             WriteSilence(out, numFrames);
             return;
         }
 
-        const int requestedSampleRate = requestedSampleRate_.load(std::memory_order_relaxed);
-        if (requestedSampleRate != appliedSampleRate_) {
-            clock_.SetSampleRate(requestedSampleRate);
-            appliedSampleRate_ = requestedSampleRate;
-        }
-
-        const std::uint64_t startGeneration =
-                startGeneration_.load(std::memory_order_acquire);
-        if (startGeneration != appliedStartGeneration_) {
-            clock_.SetBPM(bpm_.load(std::memory_order_relaxed));
-            appliedStartGeneration_ = startGeneration;
-        }
-
-        // 一次性加载参数（relaxed 足够，单生产者单消费者）
-        double bpm = bpm_.load(std::memory_order_relaxed);
-        if (std::abs(bpm - clock_.GetBPM()) > 1e-9) {
-            clock_.SetBPMPreservePhase(bpm);  // 运行中调 BPM：保相位连续
-        }
+        ApplyPendingParameters();
         float outGain = static_cast<float>(outputGain_.load(std::memory_order_relaxed));
         float tickGain = static_cast<float>(tickGain_.load(std::memory_order_relaxed)) * outGain;
         float chimeGain = static_cast<float>(chimeGain_.load(std::memory_order_relaxed)) * outGain;
@@ -263,6 +279,26 @@ public:
     }
 
 private:
+    void ApplyPendingParameters() noexcept {
+        const int requestedSampleRate = requestedSampleRate_.load(std::memory_order_relaxed);
+        if (requestedSampleRate != appliedSampleRate_) {
+            clock_.SetSampleRate(requestedSampleRate);
+            appliedSampleRate_ = requestedSampleRate;
+        }
+
+        const std::uint64_t startGeneration =
+                startGeneration_.load(std::memory_order_acquire);
+        if (startGeneration != appliedStartGeneration_) {
+            clock_.SetBPM(bpm_.load(std::memory_order_relaxed));
+            appliedStartGeneration_ = startGeneration;
+        }
+
+        const double bpm = bpm_.load(std::memory_order_relaxed);
+        if (std::abs(bpm - clock_.GetBPM()) > 1e-9) {
+            clock_.SetBPMPreservePhase(bpm);
+        }
+    }
+
     [[nodiscard]] static bool IsAccentBeat(int mode, std::uint64_t beatSeq) noexcept {
         switch (static_cast<AccentMode>(mode)) {
             case AccentMode::AllHeavy:    return true;
@@ -337,9 +373,11 @@ private:
 
     std::atomic<bool> loading_{false};
     std::atomic<unsigned> activeCallbacks_{0};
+    std::atomic<unsigned> callbacksInFlight_{0};
     std::atomic_flag sampleUpdateLock_ = ATOMIC_FLAG_INIT;
     std::atomic_flag callbackActive_ = ATOMIC_FLAG_INIT;
     std::atomic<unsigned> pendingChimeTriggers_{0};
+    std::atomic<bool> pauseVoiceResetPending_{false};
 
     std::atomic<double> bpm_{beat::kDefaultBpm};
     std::atomic<std::uint64_t> startGeneration_{0};

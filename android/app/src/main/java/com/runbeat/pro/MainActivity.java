@@ -110,6 +110,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean isRunning = false;
     private boolean isPaused = false;
     private int elapsedSeconds = 0;
+    private long elapsedAccumulatedMs = 0L;
+    private long elapsedSegmentStartMs = -1L;
     private boolean isLocked = false;
     private int timbreIndex = 0;
     private int gainLevel = 1;
@@ -138,7 +140,7 @@ public class MainActivity extends AppCompatActivity {
     private final Runnable timerRunnable = new Runnable() {
         @Override
         public void run() {
-            elapsedSeconds++;
+            refreshElapsedSeconds();
             updateTimerDisplay();
             updateCadenceUi();
             Logx.i("RunBeat-Stats", "elapsed=" + elapsedSeconds
@@ -149,6 +151,38 @@ public class MainActivity extends AppCompatActivity {
             }
         }
     };
+
+    private long currentElapsedMs() {
+        long total = elapsedAccumulatedMs;
+        if (elapsedSegmentStartMs >= 0) {
+            total += Math.max(0L, SystemClock.elapsedRealtime() - elapsedSegmentStartMs);
+        }
+        return total;
+    }
+
+    private void refreshElapsedSeconds() {
+        elapsedSeconds = (int) (currentElapsedMs() / 1000L);
+    }
+
+    private void resetElapsedClock() {
+        elapsedAccumulatedMs = 0L;
+        elapsedSegmentStartMs = -1L;
+        elapsedSeconds = 0;
+    }
+
+    private void freezeElapsedClock() {
+        if (elapsedSegmentStartMs >= 0) {
+            elapsedAccumulatedMs += Math.max(0L, SystemClock.elapsedRealtime() - elapsedSegmentStartMs);
+            elapsedSegmentStartMs = -1L;
+        }
+        refreshElapsedSeconds();
+    }
+
+    private void startElapsedClock() {
+        if (elapsedSegmentStartMs < 0) {
+            elapsedSegmentStartMs = SystemClock.elapsedRealtime();
+        }
+    }
 
     private final Handler bpmHoldHandler = new Handler(Looper.getMainLooper());
     private Runnable bpmHoldRunnable = null;
@@ -220,7 +254,14 @@ public class MainActivity extends AppCompatActivity {
 
         if (savedInstanceState != null) {
             bpm = savedInstanceState.getDouble("bpm", bpm);
-            elapsedSeconds = savedInstanceState.getInt("elapsed", 0);
+            if (savedInstanceState.containsKey("elapsed_ms")) {
+                elapsedAccumulatedMs = Math.max(0L, savedInstanceState.getLong("elapsed_ms", 0L));
+                elapsedSeconds = (int) (elapsedAccumulatedMs / 1000L);
+            } else {
+                elapsedSeconds = savedInstanceState.getInt("elapsed", 0);
+                elapsedAccumulatedMs = elapsedSeconds * 1000L;
+            }
+            elapsedSegmentStartMs = -1L;
             isRunning = savedInstanceState.getBoolean("running", false);
             isPaused = savedInstanceState.getBoolean("paused", false);
             isLocked = savedInstanceState.getBoolean("locked", false);
@@ -260,7 +301,7 @@ public class MainActivity extends AppCompatActivity {
             if (!restored) {
                 isRunning = false;
                 isPaused = false;
-                elapsedSeconds = 0;
+                resetElapsedClock();
                 timerHandler.removeCallbacks(timerRunnable);
                 cancelAutoLock();
                 MetronomeService.stopExplicitly(this);
@@ -271,6 +312,7 @@ public class MainActivity extends AppCompatActivity {
         }
         if (isRunning) {
             if (!isPaused) {
+                startElapsedClock();
                 timerHandler.removeCallbacks(timerRunnable);
                 timerHandler.postDelayed(timerRunnable, 1000);
             }
@@ -286,8 +328,10 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+        final long elapsedMs = currentElapsedMs();
         outState.putDouble("bpm", bpm);
-        outState.putInt("elapsed", elapsedSeconds);
+        outState.putInt("elapsed", (int) (elapsedMs / 1000L));
+        outState.putLong("elapsed_ms", elapsedMs);
         outState.putBoolean("running", isRunning);
         outState.putBoolean("paused", isPaused);
         outState.putBoolean("locked", isLocked);
@@ -816,9 +860,10 @@ public class MainActivity extends AppCompatActivity {
             Logx.i(TAG_UI, action + " bpm=" + bpmText());
             if (starting) {
                 isRunning = true;
-                elapsedSeconds = 0;
+                resetElapsedClock();
             }
             isPaused = false;
+            startElapsedClock();
             if (starting) resetCadenceStats();
             timerHandler.removeCallbacks(timerRunnable);
             timerHandler.postDelayed(timerRunnable, 1000);
@@ -828,6 +873,7 @@ public class MainActivity extends AppCompatActivity {
             Logx.i(TAG_UI, "pause");
             MetronomeService.stopCadenceSamplingNow();
             isPaused = true;
+            freezeElapsedClock();
             AudioEngine.nativePause();
             timerHandler.removeCallbacks(timerRunnable);
             cancelAutoLock();
@@ -848,7 +894,7 @@ public class MainActivity extends AppCompatActivity {
         soundAssetsLoaded = false;
         isRunning = false;
         isPaused = false;
-        elapsedSeconds = 0;
+        resetElapsedClock();
         timerHandler.removeCallbacks(timerRunnable);
         cancelAutoLock();
         cancelUnlockProgress();
@@ -879,7 +925,7 @@ public class MainActivity extends AppCompatActivity {
         if (!restoreAudioEngine(bpm, false)) {
             isRunning = false;
             isPaused = false;
-            elapsedSeconds = 0;
+            resetElapsedClock();
             timerHandler.removeCallbacks(timerRunnable);
             cancelAutoLock();
             MetronomeService.stopExplicitly(this);
@@ -889,9 +935,10 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         Logx.i(TAG_UI, "restart bpm=" + bpmText());
-        elapsedSeconds = 0;
+        resetElapsedClock();
         isRunning = true;
         isPaused = false;
+        startElapsedClock();
         timerHandler.removeCallbacks(timerRunnable);
         timerHandler.postDelayed(timerRunnable, 1000);
         updateUI();
@@ -947,8 +994,12 @@ public class MainActivity extends AppCompatActivity {
         isPaused = paused;
         // 通知栏 STOP 不会走 stopPlayback()，必须在这里归零计时器与残留步频
         if (!running) {
-            elapsedSeconds = 0;
+            resetElapsedClock();
             lastCadenceSpm = 0.0;
+        } else if (paused) {
+            freezeElapsedClock();
+        } else {
+            startElapsedClock();
         }
         timerHandler.removeCallbacks(timerRunnable);
         if (isRunning && !isPaused) {

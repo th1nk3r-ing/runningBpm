@@ -492,8 +492,8 @@ static OSStatus RenderCallback(
     return self;
 }
 
-// 每次读都查询当前硬件实际率 — RemoteIO 不感知路由事件，路由切换可改变
-// 实际采样率；由 bridge（在 _stateQueue 上）在重建/复用后拉取该值再同步引擎。
+// 回调实际帧率由客户端渲染格式（Input scope，固定 48k）决定，硬件率差异由 RemoteIO 内建转换处理；
+// bridge 在重建/复用后拉取该值再同步引擎。
 - (int)sampleRate {
     if (_ready && _audioUnit) {
         AudioStreamBasicDescription asbd;
