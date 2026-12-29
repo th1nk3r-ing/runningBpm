@@ -47,8 +47,9 @@ public:
         if (std::abs(hz - sampleRate_) < 1e-6) return;
         sampleRate_ = hz;
         ConfigureFilter();
+        ClearEpisodeLocked();
         pendingResync_ = true;
-        consecutiveOutliers_ = 0;
+        Publish();
     }
 
     /** 返回本次 Push 后的 tracking 状态。 */
@@ -60,6 +61,10 @@ public:
     [[nodiscard]] Snapshot GetSnapshot() const noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
         return published_;
+    }
+
+    [[nodiscard]] static bool IsValidStepInterval(double dtSec) noexcept {
+        return dtSec >= kMinIntervalSec;
     }
 
     /** 写入 capacity 个点（旧→新，前部不足补 0），返回实际有效点数 min(capacity, available)。 */
@@ -88,11 +93,11 @@ private:
     static constexpr double kMinImpactMps2 = 0.6;   // 绝对门限：静止/噪声不产生步点
     static constexpr double kRearmFloorMps2 = 0.2;
     static constexpr double kBlankSec = 0.10;       // 触发后暂停重新武装，避免冲击内部次级波峰重复触发
-    static constexpr double kMinIntervalSec = 0.20;
+    static constexpr double kMinIntervalSec = 0.22;  // 260 SPM 步间隔约 0.231s，3% 抖动下限约 0.224s
     static constexpr double kMaxIntervalSec = 1.50;
     static constexpr double kMaxGapSec = 0.10;      // 相邻样本连续性阈值（≥50Hz 正常采样均小于此值）
     static constexpr double kDisplayTimeoutSec = 2.5;
-    static constexpr int kMedianWindow = 5;
+    static constexpr int kMedianWindow = 7;
     static constexpr double kMaxDeviationRatio = 0.12;
     static constexpr int kMaxOutliersBeforeReset = 4;
     static constexpr double kSmoothingAlpha = 0.35;
@@ -101,6 +106,8 @@ private:
     static constexpr double kMinDisplaySpm = 90.0;
     static constexpr double kMaxDisplaySpm = 260.0;
     static constexpr int kMinValidIntervals = 3;
+    static constexpr double kQualifySec = 5.0;
+    static constexpr int kMinQualifyIntervals = 8;
     static constexpr double kSettleSec = 2.0;
     static constexpr double kAccuracyBandSpm = 3.0;
     static constexpr std::int64_t kNanosPerSec = 1000000000LL;
@@ -158,8 +165,9 @@ private:
         trackingStartNs_ = 0;
         steps_ = 0;
         validIntervalCount_ = 0;
+        qualifySec_ = 0.0;
+        qualifyIntervalCount_ = 0;
         consecutiveOutliers_ = 0;
-        outlierIntervals_.fill(0.0);
         smoothedSpm_ = 0.0;
         displaySpm_ = 0.0;
         hasDisplay_ = false;
@@ -194,8 +202,9 @@ private:
     void ClearEpisodeLocked() noexcept {
         intervals_.fill(0.0);
         validIntervalCount_ = 0;
+        qualifySec_ = 0.0;
+        qualifyIntervalCount_ = 0;
         consecutiveOutliers_ = 0;
-        outlierIntervals_.fill(0.0);
         smoothedSpm_ = 0.0;
         displaySpm_ = 0.0;
         hasDisplay_ = false;
@@ -203,6 +212,7 @@ private:
         tracking_ = false;
         trackingQualified_ = false;
         trackingStartNs_ = 0;
+        lastStepNs_ = 0;
         lastValidStepNs_ = 0;
     }
 
@@ -253,7 +263,7 @@ private:
 
         if (!finite) {
             pendingResync_ = true;
-            consecutiveOutliers_ = 0;
+            ClearEpisodeLocked();
             UpdateTracking(tsNanos);
             Publish();
             return tracking_;
@@ -264,9 +274,9 @@ private:
                                            static_cast<double>(z) * z);
 
         if (gap || pendingResync_) {
+            ClearEpisodeLocked();
             PrimeLocked(magnitude, tsNanos);
             pendingResync_ = false;
-            consecutiveOutliers_ = 0;
             UpdateTracking(tsNanos);
             Publish();
             return tracking_;
@@ -337,14 +347,15 @@ private:
             return true;
         }
         const double dt = static_cast<double>(stepNs - lastStepNs_) * 1e-9;
-        if (dt < kMinIntervalSec) return false;
+        if (!IsValidStepInterval(dt)) return false;
 
         ++steps_;
-        lastStepNs_ = stepNs;
         if (dt > kMaxIntervalSec) {
             ClearEpisodeLocked();
+            lastStepNs_ = stepNs;
             return true;
         }
+        lastStepNs_ = stepNs;
         lastValidStepNs_ = stepNs;
         AddInterval(dt);
         return true;
@@ -354,27 +365,13 @@ private:
         const double candidate = 60.0 / dt;
         if (hasCadence_ && smoothedSpm_ > 1.0) {
             if (std::abs(candidate - smoothedSpm_) > kMaxDeviationRatio * smoothedSpm_) {
-                if (consecutiveOutliers_ < kMaxOutliersBeforeReset) {
-                    outlierIntervals_[consecutiveOutliers_] = dt;
-                }
-                ++consecutiveOutliers_;
-                if (consecutiveOutliers_ >= kMaxOutliersBeforeReset) {
-                    const double medianDt = MedianOf(outlierIntervals_, kMaxOutliersBeforeReset);
-                    const bool wasTracking = tracking_;
-                    intervals_.fill(0.0);
-                    intervals_[0] = medianDt;
-                    validIntervalCount_ = 1;
-                    smoothedSpm_ = 60.0 / medianDt;
-                    hasCadence_ = true;
-                    consecutiveOutliers_ = 0;
-                    outlierIntervals_.fill(0.0);
-                    trackingQualified_ = wasTracking;
+                if (++consecutiveOutliers_ >= kMaxOutliersBeforeReset) {
+                    ClearEpisodeLocked();
                 }
                 return;
             }
         }
         consecutiveOutliers_ = 0;
-        outlierIntervals_.fill(0.0);
 
         if (validIntervalCount_ == kMedianWindow) {
             for (int i = 1; i < kMedianWindow; ++i) intervals_[i - 1] = intervals_[i];
@@ -389,8 +386,14 @@ private:
         } else {
             smoothedSpm_ = raw;
         }
+        smoothedSpm_ = std::clamp(smoothedSpm_, kMinDisplaySpm, kMaxDisplaySpm);
+
+        qualifySec_ += dt;
+        ++qualifyIntervalCount_;
         if (validIntervalCount_ >= kMinValidIntervals) {
             hasCadence_ = true;
+        }
+        if (qualifySec_ >= kQualifySec && qualifyIntervalCount_ >= kMinQualifyIntervals) {
             trackingQualified_ = true;
         }
     }
@@ -473,7 +476,8 @@ private:
 
     std::array<double, kMedianWindow> intervals_{};
     int validIntervalCount_ = 0;
-    std::array<double, kMaxOutliersBeforeReset> outlierIntervals_{};
+    double qualifySec_ = 0.0;
+    int qualifyIntervalCount_ = 0;
     int consecutiveOutliers_ = 0;
 
     double smoothedSpm_ = 0.0;

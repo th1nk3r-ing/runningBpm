@@ -22,6 +22,7 @@ final class CadenceSensor implements SensorEventListener {
     private static final int SAMPLE_PERIOD_US = (int) (1_000_000L / REQUESTED_HZ);
     private static final double MIN_HZ = 50.0;
     private static final double MAX_HZ = 2000.0;
+    private static final double RATE_TOLERANCE = 0.02;
     private static final long NANOS_PER_SEC = 1_000_000_000L;
 
     private final SensorManager sensorManager;
@@ -63,6 +64,9 @@ final class CadenceSensor implements SensorEventListener {
         }
         rateWindowStartNs = 0;
         rateSamples = 0;
+        actualHz = 0.0;
+        lastLogNs = 0;
+        lastTracking = false;
 
         thread = new HandlerThread("runbeat-cadence", Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
@@ -116,7 +120,7 @@ final class CadenceSensor implements SensorEventListener {
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
-    /** 前 1 秒按实际平均间隔估计采样率，偏差超过 20% 时让 native 重算带通。 */
+    /** 前 1 秒按实际平均间隔估计采样率，偏差超过 2% 时让 native 重算带通。 */
     private void trackSampleRate(long ts) {
         if (rateWindowStartNs == 0 || ts <= rateWindowStartNs) {
             rateWindowStartNs = ts;
@@ -134,16 +138,16 @@ final class CadenceSensor implements SensorEventListener {
             if (!inRange) {
                 Logx.w(TAG, String.format(Locale.US,
                         "rate ignored out of range actual=%.1f", actualHz));
-            } else if (Math.abs(actualHz - calibratedHz) > calibratedHz * 0.2) {
-                CadenceNative.setSampleRate(actualHz);
-                Logx.w(TAG, String.format(Locale.US,
-                        "rate rebalanced requested=%.1f actual=%.1f", calibratedHz, actualHz));
-                calibratedHz = actualHz;
             } else {
+                final double requestedHz = calibratedHz;
+                if (Math.abs(actualHz - calibratedHz) > calibratedHz * RATE_TOLERANCE) {
+                    CadenceNative.setSampleRate(actualHz);
+                    calibratedHz = actualHz;
+                }
                 Logx.i(TAG, String.format(Locale.US,
-                        "rate calibrated requested=%.1f actual=%.1f", calibratedHz, actualHz));
+                        "rate calibrated requested=%.1f actual=%.1f", requestedHz, actualHz));
             }
-        } else if (inRange && Math.abs(actualHz - calibratedHz) > calibratedHz * 0.2) {
+        } else if (inRange && Math.abs(actualHz - calibratedHz) > calibratedHz * RATE_TOLERANCE) {
             CadenceNative.setSampleRate(actualHz);
             Logx.w(TAG, String.format(Locale.US,
                     "rate rebalanced calibrated=%.1f actual=%.1f", calibratedHz, actualHz));
