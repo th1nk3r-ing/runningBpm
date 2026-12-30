@@ -8,9 +8,9 @@ final class RemoteCommandManager {
     static let shared = RemoteCommandManager()
 
     private let commandCenter = MPRemoteCommandCenter.shared()
-    private var onPlay: (() -> Void)?
-    private var onPause: (() -> Void)?
-    private var onToggle: (() -> Void)?
+    private var onPlay: (() -> Bool)?
+    private var onPause: (() -> Bool)?
+    private var onToggle: (() -> Bool)?
 
     /// 让出控制权后重新夺回时可立即恢复卡片
     private var pendingInfo: [String: Any]?
@@ -34,13 +34,13 @@ final class RemoteCommandManager {
     // MARK: - Setup
 
     /// - Parameters:
-    ///   - onPlay:  继续回调
-    ///   - onPause: 暂停回调
-    ///   - onToggle: START（停止状态下）
+    ///   - onPlay:   播放（停止启播 / 暂停恢复），返回是否生效
+    ///   - onPause:  暂停，返回是否生效
+    ///   - onToggle: 切换播放/暂停，返回是否生效
     func configure(
-        play: @escaping () -> Void,
-        pause: @escaping () -> Void,
-        toggle: @escaping () -> Void
+        play: @escaping () -> Bool,
+        pause: @escaping () -> Bool,
+        toggle: @escaping () -> Bool
     ) {
         onPlay = play
         onPause = pause
@@ -51,19 +51,16 @@ final class RemoteCommandManager {
 
     private func setupCommands() {
         commandCenter.playCommand.addTarget { [weak self] _ in
-            guard let self, !self.hasYielded else { return .commandFailed }
-            self.onPlay?()
-            return .success
+            guard let self, !self.hasYielded, let onPlay = self.onPlay else { return .commandFailed }
+            return onPlay() ? .success : .commandFailed
         }
         commandCenter.pauseCommand.addTarget { [weak self] _ in
-            guard let self, !self.hasYielded else { return .commandFailed }
-            self.onPause?()
-            return .success
+            guard let self, !self.hasYielded, let onPause = self.onPause else { return .commandFailed }
+            return onPause() ? .success : .commandFailed
         }
         commandCenter.togglePlayPauseCommand.addTarget { [weak self] _ in
-            guard let self, !self.hasYielded else { return .commandFailed }
-            self.onToggle?()
-            return .success
+            guard let self, !self.hasYielded, let onToggle = self.onToggle else { return .commandFailed }
+            return onToggle() ? .success : .commandFailed
         }
     }
 
@@ -71,7 +68,6 @@ final class RemoteCommandManager {
 
     private func startAvailabilityTimer() {
         guard availabilityTimer == nil else { return }
-        guard onPlay != nil || onPause != nil || onToggle != nil else { return }
 
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
         timer.schedule(
@@ -80,11 +76,8 @@ final class RemoteCommandManager {
             leeway: .milliseconds(500)
         )
         timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            // isOtherAudioPlaying 读取线程安全，可在后台队列读
-            let yield = AVAudioSession.sharedInstance().isOtherAudioPlaying
-            DispatchQueue.main.async { [weak self] in
-                self?.applyOwnership(yield: yield)
+            DispatchQueue.main.async {
+                self?.refreshAvailability()
             }
         }
         timer.resume()

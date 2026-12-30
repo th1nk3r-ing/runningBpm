@@ -23,7 +23,7 @@ final class CadenceStatsDialog {
 
     private CadenceStatsDialog() {}
 
-    static Dialog show(Context context, int accentColor, double fallbackTargetBpm) {
+    static Dialog show(Context context, int accentColor, double fallbackTargetBpm, boolean paused) {
         final Dialog dialog = new Dialog(context);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         final View root = LayoutInflater.from(context).inflate(R.layout.dialog_cadence_stats, null);
@@ -53,7 +53,7 @@ final class CadenceStatsDialog {
             public void run() {
                 final double[] snapshot = CadenceNative.snapshot();
                 double target = snapshot[CadenceNative.TARGET];
-                if (!CadenceNative.isAvailable() || target <= 0.0) {
+                if (target <= 0.0) {
                     target = fallbackTargetBpm;
                 }
                 final long delta = Math.round(snapshot[CadenceNative.CADENCE] - target);
@@ -67,7 +67,7 @@ final class CadenceStatsDialog {
                 tvChartTarget.setText(context.getString(R.string.label_target_fmt,
                         CadenceDisplay.targetText(target)));
 
-                if (tracking) {
+                if (tracking && !paused) {
                     tvDelta.setText(context.getString(R.string.label_current_delta_fmt,
                             CadenceDisplay.signedDelta(delta)));
                     tvDelta.setTextColor(CadenceDisplay.deltaColor(context, delta, accentColor));

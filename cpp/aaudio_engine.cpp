@@ -5,7 +5,6 @@
 #include <aaudio/AAudio.h>
 #include <dlfcn.h>
 #include <time.h>
-#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -42,11 +41,12 @@ static bool gHaveChimeSamples = false;
 static int gSamplesLoadedRate = 0;
 static bool gUseAssetSamples = false;
 
-// 流断开标志：errorCallback（音频线程）写入，主线程检查并重建
+// 流错误标志：errorCallback（音频线程）写入，主线程检查并重建
 static std::atomic<bool> gStreamError{false};
 
 // 其它音频在播时（Java 侧 isMusicActive）固定 SHARED 混音，否则 EXCLUSIVE 优先
 static std::atomic<bool> gMixWithOthers{false};
+static bool gStreamOpenedMixWithOthers = false;
 
 // 音频回调统计：仅无锁原子写，查询在主线程/非实时路径
 static std::atomic<std::uint64_t> gCallbackCount{0};
@@ -88,6 +88,11 @@ static void StopStreamRunClock() {
     if (start <= 0) return;
     const std::int64_t now = MonotonicNowNs();
     if (now > start) gStreamActiveNs.fetch_add(now - start, std::memory_order_relaxed);
+}
+
+/** errorCallback 只置错误标志；主线程读取统计或重建前在此停钟，避免跨线程竞态。 */
+static void StopRunClockIfStreamError() {
+    if (gStreamError.load(std::memory_order_relaxed)) StopStreamRunClock();
 }
 
 static std::int64_t CurrentStreamActiveNs() {
@@ -154,36 +159,34 @@ static SampleLoadResult LoadSamplesIntoEngine(AAssetManager* mgr, const char* ti
         return result;
     }
 
+    std::vector<float> loSamples;
     if (tickLoPath != nullptr && tickLoPath[0] != '\0') {
-        std::vector<float> loSamples;
         result.loOk = LoadWavFromAsset(mgr, tickLoPath, loSamples, targetRate)
                       && !loSamples.empty();
-        if (result.loOk) {
-            gEngine.LoadSoundPack(hiSamples.data(), hiSamples.size(),
-                                  loSamples.data(), loSamples.size());
-            gTickHiSamples = hiSamples;
-            gTickLoSamples = loSamples;
-        }
     }
-    if (!result.loOk) {
-        gEngine.LoadSoundPack(hiSamples.data(), hiSamples.size(),
-                              hiSamples.data(), hiSamples.size());
-        gTickHiSamples = hiSamples;
-        gTickLoSamples = hiSamples;
+
+    std::vector<float> chimeSamples;
+    bool chimeLoaded = false;
+    if (chimePath != nullptr && chimePath[0] != '\0') {
+        result.chimeOk = LoadWavFromAsset(mgr, chimePath, chimeSamples, targetRate)
+                         && !chimeSamples.empty();
+        chimeLoaded = result.chimeOk;
+    } else {
+        result.chimeOk = true;
     }
+
+    gEngine.LoadSoundPack(hiSamples.data(), hiSamples.size(),
+                          result.loOk ? loSamples.data() : hiSamples.data(),
+                          result.loOk ? loSamples.size() : hiSamples.size());
+    gTickHiSamples = hiSamples;
+    gTickLoSamples = result.loOk ? loSamples : hiSamples;
     gSamplesLoadedRate = targetRate;
     gUseAssetSamples = true;
 
-    if (chimePath != nullptr && chimePath[0] != '\0') {
-        std::vector<float> chimeSamples;
-        result.chimeOk = LoadWavFromAsset(mgr, chimePath, chimeSamples, targetRate);
-        if (result.chimeOk && !chimeSamples.empty()) {
-            gEngine.LoadChimeSamples(chimeSamples.data(), chimeSamples.size());
-            gChimeSamples = chimeSamples;
-            gHaveChimeSamples = true;
-        }
-    } else {
-        result.chimeOk = true;
+    if (chimeLoaded) {
+        gEngine.LoadChimeSamples(chimeSamples.data(), chimeSamples.size());
+        gChimeSamples = chimeSamples;
+        gHaveChimeSamples = true;
     }
 
     beat::log::Get(kLogTag)->info("Samples loaded @{} Hz: hi={} lo={} chime={}",
@@ -222,9 +225,6 @@ static void ReloadSamplesIfSampleRateChanged() {
     gSamplesLoadedRate = gStreamSampleRate;
 }
 
-// 复用的 mono 临时缓冲：nativeInit 预 reserve 4096 帧，回调内禁止扩容
-static std::vector<float> gMonoBuf;
-
 static aaudio_data_callback_result_t dataCallback(
         AAudioStream* /*stream*/, void* /*userData*/, void* audioData, int32_t numFrames) {
     const std::uint32_t frames = numFrames > 0 ? static_cast<std::uint32_t>(numFrames) : 0u;
@@ -240,39 +240,14 @@ static aaudio_data_callback_result_t dataCallback(
            !gCallbackMaxFrames.compare_exchange_weak(maxFrames, frames, std::memory_order_relaxed)) {
     }
 
-    float* out = static_cast<float*>(audioData);
-
-    if (gStreamChannels <= 1) {
-        gEngine.OnAudioCallback(out, numFrames);
-    } else {
-        // 防御路径：OpenStream 固定 mono，保留以支持未来多声道
-        if (gMonoBuf.capacity() < static_cast<size_t>(numFrames)) {
-            // 回调内不能扩容：异常大 buffer 直接静音
-            const size_t outputSamples = static_cast<size_t>(numFrames) *
-                    static_cast<size_t>(gStreamChannels);
-            std::fill_n(out, outputSamples, 0.0f);
-            return AAUDIO_CALLBACK_RESULT_CONTINUE;
-        }
-        gMonoBuf.resize(static_cast<size_t>(numFrames));
-        gEngine.OnAudioCallback(gMonoBuf.data(), numFrames);
-        const int ch = gStreamChannels;
-        for (int i = 0; i < numFrames; ++i) {
-            float s = gMonoBuf[i];
-            for (int c = 0; c < ch; ++c) {
-                out[i * ch + c] = s;
-            }
-        }
-    }
+    gEngine.OnAudioCallback(static_cast<float*>(audioData), numFrames);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
 static void errorCallback(AAudioStream* /*stream*/, void* /*userData*/, aaudio_result_t error) {
     beat::log::Get(kLogTag)->warn("stream error: {}", error);
-    // 不可在 error callback 内调用任何 AAudio API，只设标志位由主线程轮询重建
-    if (error == AAUDIO_ERROR_DISCONNECTED) {
-        gStreamError.store(true, std::memory_order_relaxed);
-        beat::log::Get(kLogTag)->warn("stream disconnected — flagged for rebuild");
-    }
+    // 不可在 error callback 内调用任何 AAudio API；只置标志，由主线程停钟并重建
+    gStreamError.store(true, std::memory_order_relaxed);
 }
 
 /** 声明流用途为媒体/音乐；setUsage/setContentType 自 API 28 才有，故 dlsym 取用。 */
@@ -301,13 +276,14 @@ static bool OpenStream() {
     AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
     AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     ApplyMediaStreamAttributes(builder);
-    // 固定 mono：多通道后半 buffer 会读到未初始化内存
+    // 固定 mono；开流后校验实际声道数，非 mono 直接关流失败
     AAudioStreamBuilder_setChannelCount(builder, 1);
     AAudioStreamBuilder_setSampleRate(builder, beat::kDefaultSampleRate);
     AAudioStreamBuilder_setDataCallback(builder, dataCallback, nullptr);
     AAudioStreamBuilder_setErrorCallback(builder, errorCallback, nullptr);
 
-    if (gMixWithOthers.load(std::memory_order_relaxed)) {
+    const bool mixWithOthers = gMixWithOthers.load(std::memory_order_relaxed);
+    if (mixWithOthers) {
         AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
         result = AAudioStreamBuilder_openStream(builder, &gStream);
     } else {
@@ -328,18 +304,23 @@ static bool OpenStream() {
         return false;
     }
 
+    gStreamOpenedMixWithOthers = mixWithOthers;
+
+    gStreamChannels = AAudioStream_getChannelCount(gStream);
+    if (gStreamChannels != 1) {
+        beat::log::Get(kLogTag)->error("stream returned channel count {}, expected mono",
+                                       gStreamChannels);
+        AAudioStream_close(gStream);
+        gStream = nullptr;
+        return false;
+    }
+
     gStreamSampleRate = AAudioStream_getSampleRate(gStream);
-    gStreamChannels   = AAudioStream_getChannelCount(gStream);
     if (!beat::IsValidSampleRate(gStreamSampleRate)) {
         // 0 会让 Clock 的 BPM 更新静默失效，必须回落默认值
         beat::log::Get(kLogTag)->error("stream returned invalid sample rate {}, falling back to {}",
                                        gStreamSampleRate, beat::kDefaultSampleRate);
         gStreamSampleRate = beat::kDefaultSampleRate;
-    }
-    if (gStreamChannels <= 0) {
-        beat::log::Get(kLogTag)->error("stream returned invalid channel count {}, assuming mono",
-                                       gStreamChannels);
-        gStreamChannels = 1;
     }
     ReloadSamplesIfSampleRateChanged();
     gEngine.SetSampleRate(gStreamSampleRate);
@@ -374,9 +355,34 @@ static void CloseStream() {
         AAudioStream_requestStop(gStream);
         AAudioStream_close(gStream);
         gStream = nullptr;
+        gStreamOpenedMixWithOthers = false;
         ResetStreamStats();
         beat::log::Get(kLogTag)->info("stream closed");
     }
+}
+
+/** 确保存在可启动的流：无流时打开；sharing 偏好变化且流未运行时按当前偏好重开。 */
+static bool EnsureStreamOpen() {
+    if (gStream != nullptr) {
+        const bool wantShared = gMixWithOthers.load(std::memory_order_relaxed);
+        const bool actualShared =
+                AAudioStream_getSharingMode(gStream) == AAUDIO_SHARING_MODE_SHARED;
+        // EXCLUSIVE 优先失败后回退 SHARED 属预期，偏好未变时不反复重开
+        const bool modeMatches = wantShared
+                ? actualShared
+                : (!actualShared || !gStreamOpenedMixWithOthers);
+        if (modeMatches) {
+            gStreamOpenedMixWithOthers = wantShared;
+            return true;
+        }
+        const aaudio_stream_state_t state = AAudioStream_getState(gStream);
+        if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) {
+            return true;
+        }
+        beat::log::Get(kLogTag)->info("EnsureStreamOpen: sharing mode changed, reopening stream");
+        CloseStream();
+    }
+    return OpenStream();
 }
 
 /** 幂等启动：已 STARTED/STARTING 时直接成功，避免重复 requestStart 触发 INVALID_STATE 拆流。 */
@@ -384,6 +390,10 @@ static bool EnsureStreamStarted() {
     if (gStream == nullptr) return false;
     const aaudio_stream_state_t state = AAudioStream_getState(gStream);
     if (state == AAUDIO_STREAM_STATE_STARTED || state == AAUDIO_STREAM_STATE_STARTING) {
+        if (gStreamError.load(std::memory_order_relaxed)) {
+            beat::log::Get(kLogTag)->error("EnsureStreamStarted: stream error flagged");
+            return false;
+        }
         return true;
     }
     if (state == AAUDIO_STREAM_STATE_DISCONNECTED ||
@@ -397,6 +407,10 @@ static bool EnsureStreamStarted() {
     const aaudio_result_t r = AAudioStream_requestStart(gStream);
     if (r != AAUDIO_OK) {
         beat::log::Get(kLogTag)->error("EnsureStreamStarted: requestStart failed: {}", r);
+        return false;
+    }
+    if (gStreamError.load(std::memory_order_relaxed)) {
+        beat::log::Get(kLogTag)->error("EnsureStreamStarted: stream error during start");
         return false;
     }
     StartStreamRunClock();
@@ -443,7 +457,7 @@ static bool RebuildStream() {
 
     if (!OpenStream()) return false;
 
-    // 仅 Running 需要流在跑；Paused 保持"已打开未启动"，启动只由 nativeResume 负责
+    // 仅 Running 需要流在跑；其余状态保持流已打开未启动
     AudioEngine::State s = gEngine.GetState();
     if (s == AudioEngine::State::Running) {
         if (!EnsureStreamStarted()) {
@@ -459,32 +473,28 @@ static bool RebuildStream() {
     return true;
 }
 
-// Activity 与 sticky Service 共用入口
-static bool InitializeEngine() {
-    if (!OpenStream()) return false;
-
+// Activity 与 sticky Service 共用入口；不在初始化阶段开流
+static void InitializeEngine() {
     if (!gNativeInitialized.load(std::memory_order_acquire)) {
         std::vector<float> tickHi, tickLo;
-        GenerateDefaultTickSamples(tickHi, tickLo, gStreamSampleRate);
+        GenerateDefaultTickSamples(tickHi, tickLo, beat::kDefaultSampleRate);
         gEngine.LoadSoundPack(tickHi.data(), tickHi.size(),
                               tickLo.data(), tickLo.size());
 
         gTickHiSamples = std::move(tickHi);
         gTickLoSamples = std::move(tickLo);
-        gSamplesLoadedRate = gStreamSampleRate;
+        gSamplesLoadedRate = beat::kDefaultSampleRate;
         gUseAssetSamples = false;
-
-        if (gMonoBuf.capacity() < 4096) gMonoBuf.reserve(4096);
         gNativeInitialized.store(true, std::memory_order_release);
     }
     gEngine.SetTickCallback(&LogTick, nullptr);
-    return true;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_runbeat_audio_AudioEngine_nativeInitRaw(JNIEnv* /*env*/, jclass /*clazz*/) {
     beat::log::Get(kLogTag)->info("nativeInit");
-    return InitializeEngine() ? JNI_TRUE : JNI_FALSE;
+    InitializeEngine();
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -493,15 +503,18 @@ Java_com_runbeat_audio_AudioEngine_nativeStartRaw(JNIEnv * /*env*/, jclass /*cla
     if (gStreamError.exchange(false, std::memory_order_acq_rel)) {
         CloseStream();
     }
-    if (!InitializeEngine() || gStream == nullptr) {
-        beat::log::Get(kLogTag)->error("nativeStart: audio engine initialization failed");
+    InitializeEngine();
+    if (!EnsureStreamOpen()) {
+        beat::log::Get(kLogTag)->error("nativeStart: stream open failed");
+        gEngine.Stop();
+        CloseStream();
         return JNI_FALSE;
     }
     gEngine.Start(static_cast<double>(bpm));
     if (!EnsureStreamStarted()) {
         beat::log::Get(kLogTag)->error("nativeStart: stream start failed");
         gEngine.Stop();
-        gStreamError.store(true, std::memory_order_release);
+        CloseStream();
         return JNI_FALSE;
     }
     return JNI_TRUE;
@@ -531,15 +544,17 @@ Java_com_runbeat_audio_AudioEngine_nativeResumeRaw(JNIEnv * /*env*/, jclass /*cl
     if (gStreamError.exchange(false, std::memory_order_acq_rel)) {
         CloseStream();
     }
-    if (gStream == nullptr && !InitializeEngine()) {
-        gStreamError.store(true, std::memory_order_release);
+    InitializeEngine();
+    if (!EnsureStreamOpen()) {
+        beat::log::Get(kLogTag)->error("nativeResume: stream open failed");
+        CloseStream();
         return JNI_FALSE;
     }
     gEngine.Resume();
     if (!EnsureStreamStarted()) {
         beat::log::Get(kLogTag)->error("nativeResume: stream start failed");
         gEngine.Pause();
-        gStreamError.store(true, std::memory_order_release);
+        CloseStream();
         return JNI_FALSE;
     }
     return JNI_TRUE;
@@ -565,6 +580,7 @@ Java_com_runbeat_audio_AudioEngine_nativeGetXRunCountRaw(JNIEnv* /*env*/, jclass
 /** 流统计：callbacks, totalFrames, lastFrames, minFrames, maxFrames, sampleRate, bufferFrames, activeRunningNs。 */
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_runbeat_audio_AudioEngine_nativeGetStreamStatsRaw(JNIEnv* env, jclass /*clazz*/) {
+    StopRunClockIfStreamError();
     constexpr jsize kFields = 8;
     const std::uint64_t callbacks = gCallbackCount.load(std::memory_order_relaxed);
     const std::uint32_t minFrames = callbacks == 0
@@ -626,7 +642,7 @@ Java_com_runbeat_audio_AudioEngine_nativeSetMixWithOthersRaw(
     gMixWithOthers.store(static_cast<bool>(mixWithOthers), std::memory_order_relaxed);
 }
 
-/** 契约：hi、lo、（提供的）chime 任一失败即 false；chime 路径缺失不算失败。 */
+/** 契约：tickHi/tickLo 均成功才 true；chime 可选，缺失或加载失败不影响返回值。 */
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_runbeat_audio_AudioEngine_nativeLoadWavAssetsRaw(
         JNIEnv* env, jclass /*clazz*/,
@@ -640,7 +656,7 @@ Java_com_runbeat_audio_AudioEngine_nativeLoadWavAssetsRaw(
     const char* cChime = (chimePath != nullptr) ? env->GetStringUTFChars(chimePath, nullptr) : nullptr;
 
     const SampleLoadResult r = LoadSamplesIntoEngine(mgr, cHi, cLo, cChime);
-    const bool ok = r.hiOk && r.loOk && r.chimeOk;
+    const bool ok = r.hiOk && r.loOk;
 
     if (cHi != nullptr) env->ReleaseStringUTFChars(tickHiPath, cHi);
     if (cLo != nullptr) env->ReleaseStringUTFChars(tickLoPath, cLo);
@@ -680,6 +696,7 @@ Java_com_runbeat_audio_AudioEngine_nativeRebuildStreamIfNeededRaw(
     if (!gStreamError.load(std::memory_order_relaxed)) {
         return JNI_FALSE;
     }
+    StopRunClockIfStreamError();
     gStreamError.store(false, std::memory_order_relaxed);
     beat::log::Get(kLogTag)->info("nativeRebuildStreamIfNeeded: rebuilding");
     const bool rebuilt = RebuildStream();
@@ -692,7 +709,7 @@ Java_com_runbeat_audio_AudioEngine_nativeDestroyRaw(JNIEnv* /*env*/, jclass /*cl
     beat::log::Get(kLogTag)->info("nativeDestroy");
     gEngine.Stop();
     CloseStream();
-    // 缓存必须与引擎内样本一起失效，否则下次初始化会用合成音覆盖用户音色
+    // 释放样本缓存并复位初始化状态，下次初始化重新生成/加载音色
     gTickHiSamples.clear();
     gTickLoSamples.clear();
     gChimeSamples.clear();

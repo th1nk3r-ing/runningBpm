@@ -5,6 +5,9 @@ struct StatusBarView: View {
     let onOpenSettings: () -> Void
     @State private var unlockProgress: CGFloat = 0.0
     @State private var isUnlocking = false
+    @GestureState private var isPressing = false
+    @State private var unlockWorkItem: DispatchWorkItem?
+    @State private var unlockGeneration = 0
 
     private let unlockDuration: TimeInterval = 1.2
 
@@ -71,37 +74,47 @@ struct StatusBarView: View {
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if state.isLocked {
-                        startUnlock()
-                    } else {
-                        state.isLocked = true
-                        HapticManager.lockFeedback()
-                    }
-                }
-                .onEnded { _ in
-                    if isUnlocking {
-                        cancelUnlock()
-                    }
+                .updating($isPressing) { _, pressing, _ in
+                    pressing = true
                 }
         )
+        .onChange(of: isPressing) { _, pressing in
+            if pressing {
+                handleLockAction()
+            } else if isUnlocking {
+                cancelUnlock()
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(state.localized(state.isLocked ? "desc_unlock" : "desc_lock"))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
-            if state.isLocked {
-                startUnlock()
-            } else {
-                state.isLocked = true
-                HapticManager.lockFeedback()
-            }
+            handleLockAction()
+        }
+        .onDisappear {
+            cancelUnlock()
         }
     }
 
     // MARK: -
 
+    private func handleLockAction() {
+        if state.isLocked {
+            startUnlock()
+        } else {
+            lock()
+        }
+    }
+
+    private func lock() {
+        state.isLocked = true
+        HapticManager.lockFeedback()
+    }
+
     private func startUnlock() {
-        guard !isUnlocking else { return }
+        unlockWorkItem?.cancel()
+        unlockGeneration += 1
+        let generation = unlockGeneration
         isUnlocking = true
         unlockProgress = 0.0
 
@@ -109,8 +122,11 @@ struct StatusBarView: View {
             unlockProgress = 1.0
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + unlockDuration) { [weak state = state] in
-            guard let state = state, self.isUnlocking else { return }
+        let item = DispatchWorkItem { [weak state = state] in
+            guard let state = state,
+                  self.unlockGeneration == generation,
+                  self.isUnlocking else { return }
+            self.unlockWorkItem = nil
             state.isLocked = false
             self.isUnlocking = false
             self.unlockProgress = 0.0
@@ -121,9 +137,14 @@ struct StatusBarView: View {
                 state.scheduleAutoLock()
             }
         }
+        unlockWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + unlockDuration, execute: item)
     }
 
     private func cancelUnlock() {
+        unlockWorkItem?.cancel()
+        unlockWorkItem = nil
+        unlockGeneration += 1
         isUnlocking = false
         unlockProgress = 0.0
     }

@@ -3,7 +3,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// 通知名常量 — .mm 与 Swift 共用（clang importer 映射为 Notification.Name，勿复制字面量）。
-///   RequiresPause → 中断结束需暂停；StateChanged → 可见状态发生 Swift 未知的变化
+///   RequiresPause → 需暂停（中断结束/路由断开）；StateChanged → 桥接内部可见状态变化
 FOUNDATION_EXPORT NSString * const RunBeatAudioInterruptionRequiresPauseNotification;
 FOUNDATION_EXPORT NSString * const RunBeatAudioStateChangedNotification;
 
@@ -16,6 +16,7 @@ FOUNDATION_EXPORT NSString * const RunBeatAudioStateChangedNotification;
 - (void)pause;
 - (BOOL)resume;
 
+/// 系统中断开始：非 Idle 状态停流挂起；Running 意图公开为暂停，等待 ended 恢复。
 - (void)handleAudioInterruptionBegan;
 - (void)handleAudioInterruptionEndedShouldResume:(BOOL)shouldResume;
 - (void)handleAudioRouteChange;
@@ -37,6 +38,8 @@ FOUNDATION_EXPORT NSString * const RunBeatAudioStateChangedNotification;
 
 @property (nonatomic, readonly) BOOL isRunning;
 @property (nonatomic, readonly) BOOL isPaused;
+/// 播放意图为 Running（含启动/恢复失败后的退避重试与中断挂起）。
+@property (nonatomic, readonly) BOOL wantsPlayback;
 
 @end
 

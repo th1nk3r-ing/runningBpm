@@ -17,6 +17,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
@@ -26,10 +27,13 @@ import com.runbeat.audio.AudioEngine;
 import com.runbeat.audio.CadenceNative;
 import com.runbeat.audio.Logx;
 
+import java.io.BufferedReader;
+import java.io.FileReader;
+import java.io.IOException;
 import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/** 前台服务（targetSdk 34）：常驻通知 + 4h WakeLock。 */
+/** 前台服务（targetSdk 34）：常驻通知 + 播放期间 WakeLock。 */
 public class MetronomeService extends Service {
 
     private static volatile MetronomeService instance;
@@ -45,6 +49,8 @@ public class MetronomeService extends Service {
     private static final String KEY_EXPLICIT_STOP = "explicit_stop";
     private static final String KEY_ELAPSED_ACCUMULATED_MS = "elapsed_accumulated_ms";
     private static final String KEY_ELAPSED_SEGMENT_START = "elapsed_segment_start_realtime";
+    private static final String KEY_BOOT_ID = "boot_id";
+    private static final String LEGACY_KEY_BOOT_COUNT = "boot_count";
 
     /** 播放状态观察者：来电暂停/恢复由 Service 驱动，Activity 据此同步 UI（主线程）。 */
     public interface PlaybackStateListener {
@@ -68,14 +74,67 @@ public class MetronomeService extends Service {
         if (s != null) s.startCallMonitoring();
     }
 
+    private static String currentBootIdentity(Context context) {
+        int bootCount = Settings.Global.getInt(
+                context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+        if (bootCount >= 0) return String.valueOf(bootCount);
+        try (BufferedReader reader = new BufferedReader(
+                new FileReader("/proc/sys/kernel/random/boot_id"))) {
+            String line = reader.readLine();
+            if (line != null) {
+                String bootId = line.trim();
+                if (!bootId.isEmpty()) return bootId;
+            }
+        } catch (IOException | SecurityException ignored) {
+        }
+        return null;
+    }
+
+    private static SharedPreferences.Editor editRuntimePrefs(Context context, SharedPreferences prefs) {
+        SharedPreferences.Editor editor = prefs.edit().remove(LEGACY_KEY_BOOT_COUNT);
+        String bootId = currentBootIdentity(context);
+        if (bootId != null) {
+            editor.putString(KEY_BOOT_ID, bootId);
+        }
+        return editor;
+    }
+
+    /** 设备重启后（启动标识变化）清空旧运行态；标识不可得时保留现有状态。 */
+    private static boolean validateBootIdentity(Context context, SharedPreferences prefs) {
+        String bootId = currentBootIdentity(context);
+        if (bootId == null) return true;
+        String storedBootId = prefs.getString(KEY_BOOT_ID, null);
+        if (storedBootId == null) {
+            prefs.edit()
+                    .putString(KEY_BOOT_ID, bootId)
+                    .remove(LEGACY_KEY_BOOT_COUNT)
+                    .apply();
+            return true;
+        }
+        if (bootId.equals(storedBootId)) return true;
+        prefs.edit()
+                .putString(KEY_BOOT_ID, bootId)
+                .remove(LEGACY_KEY_BOOT_COUNT)
+                .putBoolean(KEY_RUNNING, false)
+                .putBoolean(KEY_PAUSED, false)
+                .putBoolean(KEY_PAUSED_BY_CALL, false)
+                .putLong(KEY_ELAPSED_ACCUMULATED_MS, 0L)
+                .putLong(KEY_ELAPSED_SEGMENT_START, -1L)
+                .remove(KEY_EXPLICIT_STOP)
+                .apply();
+        return false;
+    }
+
     public static boolean hasPersistedPlayback(Context context) {
-        return context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE)
-                .getBoolean(KEY_RUNNING, false);
+        SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
+        return validateBootIdentity(context, prefs)
+                && prefs.getBoolean(KEY_RUNNING, false);
     }
 
     public static boolean wasPersistedPaused(Context context) {
-        return context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE)
-                .getBoolean(KEY_PAUSED, false);
+        SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
+        return validateBootIdentity(context, prefs)
+                && prefs.getBoolean(KEY_PAUSED, false);
     }
 
     public static double getPersistedBpm(Context context) {
@@ -85,6 +144,7 @@ public class MetronomeService extends Service {
 
     public static long getElapsedMs(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
+        if (!validateBootIdentity(context, prefs)) return 0L;
         long accumulated = Math.max(0L, prefs.getLong(KEY_ELAPSED_ACCUMULATED_MS, 0L));
         long segmentStart = prefs.getLong(KEY_ELAPSED_SEGMENT_START, -1L);
         long now = SystemClock.elapsedRealtime();
@@ -111,7 +171,7 @@ public class MetronomeService extends Service {
         } else if (segmentStart < 0 || segmentStart > now) {
             segmentStart = now;
         }
-        prefs.edit()
+        editRuntimePrefs(context, prefs)
                 .putLong(KEY_ELAPSED_ACCUMULATED_MS, accumulated)
                 .putLong(KEY_ELAPSED_SEGMENT_START, segmentStart)
                 .apply();
@@ -130,7 +190,7 @@ public class MetronomeService extends Service {
         } else {
             segmentStart = -1L;
         }
-        prefs.edit()
+        editRuntimePrefs(context, prefs)
                 .putLong(KEY_ELAPSED_ACCUMULATED_MS, accumulated)
                 .putLong(KEY_ELAPSED_SEGMENT_START, segmentStart)
                 .apply();
@@ -141,7 +201,7 @@ public class MetronomeService extends Service {
         SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
         long accumulated = Math.max(0L, prefs.getLong(KEY_ELAPSED_ACCUMULATED_MS, 0L));
         long segmentStart = paused ? -1L : SystemClock.elapsedRealtime();
-        prefs.edit()
+        editRuntimePrefs(context, prefs)
                 .putLong(KEY_ELAPSED_ACCUMULATED_MS, accumulated)
                 .putLong(KEY_ELAPSED_SEGMENT_START, segmentStart)
                 .apply();
@@ -156,7 +216,7 @@ public class MetronomeService extends Service {
             s.currentPaused = false;
             s.pausedByCall = false;
         }
-        SharedPreferences.Editor editor = prefs.edit()
+        SharedPreferences.Editor editor = editRuntimePrefs(context, prefs)
                 .putBoolean(KEY_RUNNING, false)
                 .putBoolean(KEY_PAUSED, false)
                 .putBoolean(KEY_PAUSED_BY_CALL, false)
@@ -191,9 +251,6 @@ public class MetronomeService extends Service {
         CadenceSensor.finishSession();
     }
 
-    /** WakeLock 最长持有时间：4 小时，超时自动释放，防止进程被杀后 CPU 永不休眠 */
-    private static final long WAKE_LOCK_TIMEOUT_MS = 4 * 3600 * 1000L;
-
     private PowerManager.WakeLock wakeLock;
 
     private double currentBpm = PreferencesManager.DEFAULT_BPM;
@@ -219,6 +276,7 @@ public class MetronomeService extends Service {
                     // 通话中拔耳机：取消自动恢复，否则挂断后会从扬声器外放
                     pausedByCall = false;
                     persistPlaybackState();
+                    syncPlaybackGuards();
                     return;
                 }
                 pauseForInterruption(false);
@@ -226,18 +284,32 @@ public class MetronomeService extends Service {
         }
     };
     private final Handler streamHealthHandler = new Handler(Looper.getMainLooper());
+    private boolean streamHealthScheduled;
     private final Runnable streamHealthRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!currentRunning) return;
+            streamHealthScheduled = false;
+            if (!currentRunning || currentPaused) return;
             // 重建前刷新混音偏好，避免其它 App 已开始播放却仍重开 EXCLUSIVE
             AudioEngineRestorer.applyAudioSharingPreference(MetronomeService.this);
             Logx.i("RunBeat-XRun", buildXRunLog(AudioEngine.nativeGetXRunCount()));
             checkpointElapsedClock(MetronomeService.this);
             AudioEngine.nativeRebuildStreamIfNeeded();
-            streamHealthHandler.postDelayed(this, 1000);
+            syncStreamHealth();
         }
     };
+
+    private void syncStreamHealth() {
+        if (currentRunning && !currentPaused) {
+            if (!streamHealthScheduled) {
+                streamHealthScheduled = true;
+                streamHealthHandler.postDelayed(streamHealthRunnable, 1000);
+            }
+        } else {
+            streamHealthHandler.removeCallbacks(streamHealthRunnable);
+            streamHealthScheduled = false;
+        }
+    }
 
     private static String buildXRunLog(int xruns) {
         String line = "xruns=" + xruns;
@@ -268,6 +340,7 @@ public class MetronomeService extends Service {
         super.onCreate();
         instance = this;
         runtimePrefs = getSharedPreferences(RUNTIME_PREFS, MODE_PRIVATE);
+        validateBootIdentity(this, runtimePrefs);
         currentRunning = runtimePrefs.getBoolean(KEY_RUNNING, false);
         currentBpm = getPersistedBpm(this);
         currentPaused = currentRunning && runtimePrefs.getBoolean(KEY_PAUSED, false);
@@ -306,8 +379,7 @@ public class MetronomeService extends Service {
             currentPaused = paused;
             persistPlaybackState();
         }
-        streamHealthHandler.removeCallbacks(streamHealthRunnable);
-        if (currentRunning) streamHealthHandler.postDelayed(streamHealthRunnable, 1000);
+        syncStreamHealth();
         syncPlaybackGuards();
         if (!currentRunning) {
             stopSelf(startId);
@@ -327,20 +399,19 @@ public class MetronomeService extends Service {
     public void onDestroy() {
         currentRunning = false;
         // System teardown preserves recovery; only a marked explicit stop clears it here.
-        if (runtimePrefs != null && runtimePrefs.getBoolean(KEY_EXPLICIT_STOP, false)) {
+        if (runtimePrefs.getBoolean(KEY_EXPLICIT_STOP, false)) {
             currentPaused = false;
             pausedByCall = false;
             persistPlaybackState();
             runtimePrefs.edit().remove(KEY_EXPLICIT_STOP).apply();
         }
-        if (callStateMonitor != null) {
-            callStateMonitor.stop();
-            callStateMonitor = null;
-        }
-        if (cadenceSensor != null) cadenceSensor.stop();
-        streamHealthHandler.removeCallbacks(streamHealthRunnable);
+        callStateMonitor.stop();
+        callStateMonitor = null;
+        cadenceSensor.stop();
+        syncStreamHealth();
         unregisterNoisyReceiver();
         releaseWakeLock();
+        AudioEngineRestorer.resetSampleCache();
         if (instance == this) instance = null;
         super.onDestroy();
     }
@@ -361,12 +432,13 @@ public class MetronomeService extends Service {
         finishCadenceSessionNow();
         AudioEngine.nativeStop();
         AudioEngine.destroy();
+        AudioEngineRestorer.resetSampleCache();
         currentRunning = false;
         currentPaused = false;
         pausedByCall = false;
         persistPlaybackState();
         runtimePrefs.edit().remove(KEY_EXPLICIT_STOP).apply();
-        streamHealthHandler.removeCallbacks(streamHealthRunnable);
+        syncStreamHealth();
         unregisterNoisyReceiver();
         releaseWakeLock();
         notifyPlaybackStateChanged();
@@ -383,6 +455,8 @@ public class MetronomeService extends Service {
 
         AudioEngineRestorer.applyAudioSharingPreference(this);
         if (!AudioEngine.initialize()) {
+            AudioEngine.destroy();
+            AudioEngineRestorer.resetSampleCache();
             currentRunning = false;
             currentPaused = false;
             pausedByCall = false;
@@ -400,6 +474,8 @@ public class MetronomeService extends Service {
         boolean restored = AudioEngineRestorer.restorePlaybackState(currentBpm, currentPaused);
 
         if (!restored) {
+            AudioEngine.destroy();
+            AudioEngineRestorer.resetSampleCache();
             currentRunning = false;
             currentPaused = false;
             pausedByCall = false;
@@ -408,8 +484,7 @@ public class MetronomeService extends Service {
     }
 
     private void persistPlaybackState() {
-        if (runtimePrefs == null) return;
-        runtimePrefs.edit()
+        editRuntimePrefs(this, runtimePrefs)
                 .putBoolean(KEY_RUNNING, currentRunning)
                 .putLong(PreferencesManager.KEY_BPM_BITS, Double.doubleToRawLongBits(currentBpm))
                 .remove(PreferencesManager.KEY_BPM_LEGACY)
@@ -507,6 +582,7 @@ public class MetronomeService extends Service {
         }
         persistPlaybackState();
         syncPlaybackGuards();
+        syncStreamHealth();
         updateNotification();
         notifyPlaybackStateChanged();
     }
@@ -519,6 +595,7 @@ public class MetronomeService extends Service {
         pausedByCall = byCall;
         persistPlaybackState();
         syncPlaybackGuards();
+        syncStreamHealth();
         updateNotification();
         notifyPlaybackStateChanged();
     }
@@ -537,7 +614,8 @@ public class MetronomeService extends Service {
             wakeLock = pm.newWakeLock(
                     PowerManager.PARTIAL_WAKE_LOCK,
                     "RunBeat:MetronomeWakeLock");
-            wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+            // 不设超时：4h+ 连续运行期间由 pause/stop/onDestroy 释放
+            wakeLock.acquire();
         }
     }
 
@@ -559,12 +637,15 @@ public class MetronomeService extends Service {
 
     private void syncPlaybackGuards() {
         syncWakeLock();
-        if (currentRunning && !currentPaused) {
+        if (currentRunning && (!currentPaused || pausedByCall)) {
             registerNoisyReceiver();
+        } else {
+            unregisterNoisyReceiver();
+        }
+        if (currentRunning && !currentPaused) {
             CadenceNative.setTarget(currentBpm);
             if (cadenceSensor != null) cadenceSensor.start();
         } else {
-            unregisterNoisyReceiver();
             if (cadenceSensor != null) cadenceSensor.stop();
         }
     }
@@ -580,11 +661,7 @@ public class MetronomeService extends Service {
 
     private void unregisterNoisyReceiver() {
         if (!noisyReceiverRegistered) return;
-        try {
-            unregisterReceiver(noisyReceiver);
-        } catch (IllegalArgumentException ignored) {
-            // 已注销 / 进程收尾阶段重复调用
-        }
+        unregisterReceiver(noisyReceiver);
         noisyReceiverRegistered = false;
     }
 }

@@ -208,6 +208,298 @@ bool TestPauseDropsPendingChime() {
     return silent;
 }
 
+bool TestConcurrentTriggerWithPauseStop() {
+    AudioEngine engine;
+    constexpr float kChime[] = {0.5f, 0.25f, 0.0f};
+    engine.LoadChimeSamples(kChime, 3);
+    engine.SetChimeVolume(1.0);
+    engine.SetSampleRate(24000);
+    bool ok = true;
+    for (int i = 0; i < 100 && ok; ++i) {
+        engine.Start(120.0);
+        std::atomic<bool> stop{false};
+        std::thread trigger([&] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                engine.TriggerChime();
+            }
+        });
+        for (int j = 0; j < 50; ++j) std::this_thread::yield();
+        if ((i & 1) == 0) {
+            engine.Pause();
+            stop.store(true, std::memory_order_relaxed);
+            trigger.join();
+            engine.Resume();
+        } else {
+            engine.Stop();
+            stop.store(true, std::memory_order_relaxed);
+            trigger.join();
+            engine.Start(120.0);
+        }
+        float output[16]{};
+        engine.OnAudioCallback(output, 16);
+        for (float sample : output) {
+            if (sample != 0.0f) ok = false;
+        }
+    }
+    engine.Stop();
+    printf("Concurrent TriggerChime with Pause/Stop leaves no pending: %s\n",
+           ok ? "PASS" : "FAIL");
+    return ok;
+}
+
+struct RestartBeatRecorder {
+    int beatCount = 0;
+    std::uint64_t lastBeatSeq = 0;
+    std::uint64_t lastBeatFrame = 0;
+};
+
+void RecordRestartBeat(void* userData, std::uint64_t beatSeq,
+                       std::uint64_t framePos, int /*sampleRate*/) {
+    auto* rec = static_cast<RestartBeatRecorder*>(userData);
+    rec->beatCount += 1;
+    rec->lastBeatSeq = beatSeq;
+    rec->lastBeatFrame = framePos;
+}
+
+bool TestRestartResetsTimeline() {
+    constexpr int kSampleRate = 24000;
+    AudioEngine engine;
+    constexpr float kImpulse[] = {1.0f};
+    engine.LoadSoundPack(kImpulse, 1, kImpulse, 1);
+    engine.SetTickVolume(1.0);
+    engine.SetOutputGain(1.0);
+    engine.SetSampleRate(kSampleRate);
+    RestartBeatRecorder rec;
+    engine.SetTickCallback(&RecordRestartBeat, &rec);
+
+    engine.Start(60.0);
+    const bool initialStartReady = !engine.IsLoading() &&
+                                   engine.GetState() == AudioEngine::State::Running;
+    std::vector<float> dirty(25000, 0.0f);
+    engine.OnAudioCallback(dirty.data(), static_cast<int>(dirty.size()));
+    const bool dirtyOk = rec.beatCount == 1 && rec.lastBeatSeq == 1 &&
+                         rec.lastBeatFrame == 23999;
+
+    rec = {};
+    engine.Start(120.0);
+    const bool runningStartReady = !engine.IsLoading() &&
+                                   engine.GetState() == AudioEngine::State::Running &&
+                                   engine.GetBeatSeq() == 0;
+    std::vector<float> runningRestart(12000, 0.0f);
+    engine.OnAudioCallback(runningRestart.data(), static_cast<int>(runningRestart.size()));
+    const bool runningRestartOk =
+            rec.beatCount == 1 && rec.lastBeatSeq == 1 &&
+            rec.lastBeatFrame == 11999 &&
+            FirstSignalFrame(runningRestart) == 11999;
+
+    rec = {};
+    engine.Pause();
+    engine.Start(60.0);
+    const bool pausedStartReady = !engine.IsLoading() &&
+                                  engine.GetState() == AudioEngine::State::Running &&
+                                  engine.GetBeatSeq() == 0;
+    std::vector<float> pausedRestart(24000, 0.0f);
+    engine.OnAudioCallback(pausedRestart.data(), static_cast<int>(pausedRestart.size()));
+    const bool pausedRestartOk =
+            rec.beatCount == 1 && rec.lastBeatSeq == 1 &&
+            rec.lastBeatFrame == 23999 &&
+            FirstSignalFrame(pausedRestart) == 23999;
+
+    engine.Stop();
+    engine.SetTickCallback(nullptr, nullptr);
+    const bool passed = dirtyOk && runningRestartOk && pausedRestartOk &&
+                        initialStartReady && runningStartReady && pausedStartReady;
+    printf("Restart resets timeline: dirty=%s running=%s paused=%s ready=%s: %s\n",
+           dirtyOk ? "yes" : "no", runningRestartOk ? "yes" : "no",
+           pausedRestartOk ? "yes" : "no",
+           (initialStartReady && runningStartReady && pausedStartReady) ? "yes" : "no",
+           passed ? "PASS" : "FAIL");
+    return passed;
+}
+
+struct InFlightStartContext {
+    std::atomic<bool> blockFirstBeat{true};
+    std::atomic<bool> blocked{false};
+    std::atomic<bool> release{false};
+    int beatCount = 0;
+    std::uint64_t lastBeatSeq = 0;
+    std::uint64_t lastBeatFrame = 0;
+};
+
+void RecordAndBlockFirstBeat(void* userData, std::uint64_t beatSeq,
+                             std::uint64_t framePos, int /*sampleRate*/) {
+    auto* ctx = static_cast<InFlightStartContext*>(userData);
+    ctx->beatCount += 1;
+    ctx->lastBeatSeq = beatSeq;
+    ctx->lastBeatFrame = framePos;
+    if (ctx->blockFirstBeat.exchange(false)) {
+        ctx->blocked.store(true, std::memory_order_release);
+        while (!ctx->release.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+    }
+}
+
+bool TestStartSerializesWithInFlightCallback() {
+    constexpr int kSampleRate = 24000;
+    AudioEngine engine;
+    constexpr float kImpulse[] = {1.0f};
+    engine.LoadSoundPack(kImpulse, 1, kImpulse, 1);
+    engine.SetTickVolume(1.0);
+    engine.SetOutputGain(1.0);
+    engine.SetSampleRate(kSampleRate);
+    InFlightStartContext ctx;
+    engine.SetTickCallback(&RecordAndBlockFirstBeat, &ctx);
+    engine.Start(60.0);
+
+    std::vector<float> longBuffer(48000, 0.0f);
+    std::thread audioThread([&] {
+        engine.OnAudioCallback(longBuffer.data(), static_cast<int>(longBuffer.size()));
+    });
+    while (!ctx.blocked.load(std::memory_order_acquire)) std::this_thread::yield();
+
+    std::atomic<bool> startDone{false};
+    std::thread starter([&] {
+        engine.Start(120.0);
+        startDone.store(true, std::memory_order_release);
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (engine.GetState() != AudioEngine::State::Idle &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    for (int i = 0; i < 100; ++i) std::this_thread::yield();
+    const bool startWaited = !startDone.load(std::memory_order_acquire);
+
+    ctx.release.store(true, std::memory_order_release);
+    audioThread.join();
+    starter.join();
+
+    ctx.beatCount = 0;
+    ctx.lastBeatSeq = 0;
+    ctx.lastBeatFrame = 0;
+    std::vector<float> restarted(12000, 0.0f);
+    engine.OnAudioCallback(restarted.data(), static_cast<int>(restarted.size()));
+    const bool baselineOk =
+            ctx.beatCount == 1 && ctx.lastBeatSeq == 1 &&
+            ctx.lastBeatFrame == 11999 &&
+            FirstSignalFrame(restarted) == 11999;
+    engine.Stop();
+    engine.SetTickCallback(nullptr, nullptr);
+
+    const bool passed = startWaited && baselineOk;
+    printf("Start serializes with in-flight callback: waited=%s baseline=%s: %s\n",
+           startWaited ? "yes" : "no", baselineOk ? "yes" : "no",
+           passed ? "PASS" : "FAIL");
+    return passed;
+}
+
+struct StopFromCallbackContext {
+    AudioEngine* engine = nullptr;
+    bool stopReturned = false;
+    int beatCount = 0;
+};
+
+void StopFromTickCallback(void* userData, std::uint64_t beatSeq,
+                          std::uint64_t framePos, int /*sampleRate*/) {
+    auto* ctx = static_cast<StopFromCallbackContext*>(userData);
+    ctx->beatCount += 1;
+    if (beatSeq == 1 && framePos == 23999) {
+        ctx->engine->Stop();
+        ctx->stopReturned = true;
+    }
+}
+
+bool TestAudioCallbackStopReturns() {
+    constexpr int kSampleRate = 24000;
+    AudioEngine engine;
+    constexpr float kImpulse[] = {1.0f};
+    engine.LoadSoundPack(kImpulse, 1, kImpulse, 1);
+    engine.SetTickVolume(1.0);
+    engine.SetOutputGain(1.0);
+    engine.SetSampleRate(kSampleRate);
+    StopFromCallbackContext ctx;
+    ctx.engine = &engine;
+    engine.SetTickCallback(&StopFromTickCallback, &ctx);
+    engine.Start(60.0);
+
+    std::vector<float> twoBeats(2 * 24000 + 32, 0.0f);
+    engine.OnAudioCallback(twoBeats.data(), static_cast<int>(twoBeats.size()));
+    const bool callbackReturned = ctx.stopReturned;
+    const bool becameIdle = engine.GetState() == AudioEngine::State::Idle;
+    const bool playedFirstBeat = FirstSignalFrame(twoBeats) == 23999;
+    const bool singleCallback = ctx.beatCount == 1;
+    bool tailSilent = true;
+    for (std::size_t i = 24000; i < twoBeats.size(); ++i) {
+        tailSilent = tailSilent && twoBeats[i] == 0.0f;
+    }
+
+    engine.Stop();
+    std::vector<float> afterStop(128, 0.0f);
+    engine.OnAudioCallback(afterStop.data(), static_cast<int>(afterStop.size()));
+    bool silent = true;
+    for (float sample : afterStop) silent = silent && sample == 0.0f;
+    engine.SetTickCallback(nullptr, nullptr);
+
+    const bool passed = callbackReturned && becameIdle && playedFirstBeat &&
+                        singleCallback && tailSilent && silent;
+    printf("Audio callback Stop returns: returned=%s idle=%s firstBeat=%s "
+           "singleCallback=%s tailSilent=%s silent=%s: %s\n",
+           callbackReturned ? "yes" : "no", becameIdle ? "yes" : "no",
+           playedFirstBeat ? "yes" : "no", singleCallback ? "yes" : "no",
+           tailSilent ? "yes" : "no", silent ? "yes" : "no",
+           passed ? "PASS" : "FAIL");
+    return passed;
+}
+
+struct CrossEngineContext {
+    AudioEngine* other = nullptr;
+    bool started = false;
+};
+
+void StartOtherEngineFromCallback(void* userData, std::uint64_t beatSeq,
+                                  std::uint64_t /*framePos*/, int /*sampleRate*/) {
+    auto* ctx = static_cast<CrossEngineContext*>(userData);
+    if (beatSeq != 1 || ctx->started) return;
+    constexpr float kImpulse[] = {1.0f};
+    ctx->other->LoadSoundPack(kImpulse, 1, kImpulse, 1);
+    ctx->other->SetSampleRate(24000);
+    ctx->other->SetTickVolume(1.0);
+    ctx->other->SetOutputGain(1.0);
+    ctx->other->Start(60.0);
+    ctx->started = true;
+}
+
+bool TestCallbackCanControlOtherEngine() {
+    AudioEngine first;
+    AudioEngine second;
+    constexpr float kImpulse[] = {1.0f};
+    first.LoadSoundPack(kImpulse, 1, kImpulse, 1);
+    first.SetSampleRate(24000);
+    CrossEngineContext ctx;
+    ctx.other = &second;
+    first.SetTickCallback(&StartOtherEngineFromCallback, &ctx);
+    first.Start(60.0);
+
+    std::vector<float> firstBeat(24000, 0.0f);
+    first.OnAudioCallback(firstBeat.data(), static_cast<int>(firstBeat.size()));
+    const bool otherStarted =
+            ctx.started && second.GetState() == AudioEngine::State::Running;
+    first.Stop();
+    first.SetTickCallback(nullptr, nullptr);
+
+    std::vector<float> secondBeat(24000, 0.0f);
+    second.OnAudioCallback(secondBeat.data(), static_cast<int>(secondBeat.size()));
+    const bool secondPlayed = FirstSignalFrame(secondBeat) == 23999;
+    second.Stop();
+
+    const bool passed = otherStarted && secondPlayed;
+    printf("Callback controls other engine: started=%s played=%s: %s\n",
+           otherStarted ? "yes" : "no", secondPlayed ? "yes" : "no",
+           passed ? "PASS" : "FAIL");
+    return passed;
+}
+
 
 struct LoadingTimelineContext {
     AudioEngine* engine = nullptr;
@@ -439,6 +731,11 @@ int main() {
     const bool clockUpdatesOk = TestDeferredClockUpdates();
     const bool concurrentClockControlOk = TestConcurrentClockControl();
     const bool pauseDropsChimeOk = TestPauseDropsPendingChime();
+    const bool concurrentChimeOk = TestConcurrentTriggerWithPauseStop();
+    const bool restartTimelineOk = TestRestartResetsTimeline();
+    const bool startSerializesOk = TestStartSerializesWithInFlightCallback();
+    const bool callbackStopOk = TestAudioCallbackStopReturns();
+    const bool crossEngineOk = TestCallbackCanControlOtherEngine();
     const bool loadingTimelineOk = TestLoadingPreservesTimeline();
     const bool pauseStopsVoicesOk = TestPauseStopsVoices();
     const bool accentPatternOk = TestAccentPattern();
@@ -497,7 +794,10 @@ int main() {
 
     const bool allPass = countOk && jitterOk && clockUpdatesOk &&
                          concurrentClockControlOk && pauseDropsChimeOk &&
-                         loadingTimelineOk && pauseStopsVoicesOk && accentPatternOk;
+                         concurrentChimeOk && restartTimelineOk &&
+                         startSerializesOk && callbackStopOk &&
+                         crossEngineOk && loadingTimelineOk &&
+                         pauseStopsVoicesOk && accentPatternOk;
     printf("\n=== %s ===\n", allPass ? "ALL PASS" : "FAILURES DETECTED");
     return allPass ? 0 : 1;
 }

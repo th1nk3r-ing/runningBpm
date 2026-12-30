@@ -15,7 +15,7 @@ import com.runbeat.audio.Logx;
 import java.util.Locale;
 
 /** 此类只做采集、采样率校准与日志壳层；检测与统计在 native CadenceDetector。 */
-final class CadenceSensor implements SensorEventListener {
+final class CadenceSensor {
 
     private static final String TAG = "RunBeat-Cadence";
     static final double REQUESTED_HZ = 200.0;
@@ -32,14 +32,34 @@ final class CadenceSensor implements SensorEventListener {
 
     private final Object callbackLock = new Object();
 
+    private final class SessionListener implements SensorEventListener {
+        private final int session;
+
+        SessionListener(int session) {
+            this.session = session;
+        }
+
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            handleSensorChanged(session, event);
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    }
+
     private HandlerThread thread;
     private Handler handler;
+    private SensorEventListener listener;
+    private int generation;
     private volatile boolean running;
     private boolean failed;
+    private boolean sessionStartLogged;
     private volatile boolean rawCaptureEnabled;
     private boolean rawCaptureAttempted;
 
     private long rateWindowStartNs;
+    private long rateLastNs;
     private int rateSamples;
     private double actualHz;
     /** native 当前实际生效的采样率；只有 setSampleRate 真正生效后才更新。 */
@@ -79,6 +99,7 @@ final class CadenceSensor implements SensorEventListener {
             return;
         }
         rateWindowStartNs = 0;
+        rateLastNs = 0;
         rateSamples = 0;
         actualHz = 0.0;
         lastLogNs = 0;
@@ -86,53 +107,67 @@ final class CadenceSensor implements SensorEventListener {
         rawCaptureEnabled = preferences.getLogToFile();
         rawCaptureAttempted = false;
 
-        thread = new HandlerThread("runbeat-cadence", Process.THREAD_PRIORITY_DISPLAY);
-        thread.start();
-        handler = new Handler(thread.getLooper());
-        if (!sensorManager.registerListener(this, accelerometer, SAMPLE_PERIOD_US, handler)) {
+        final int session = ++generation;
+        final HandlerThread newThread = new HandlerThread(
+                "runbeat-cadence", Process.THREAD_PRIORITY_DISPLAY);
+        newThread.start();
+        final Handler newHandler = new Handler(newThread.getLooper());
+        final SensorEventListener newListener = new SessionListener(session);
+        if (!sensorManager.registerListener(
+                newListener, accelerometer, SAMPLE_PERIOD_US, newHandler)) {
             failed = true;
             Logx.e(TAG, "sensor register failed requestedHz=" + (int) REQUESTED_HZ);
-            thread.quitSafely();
-            thread = null;
-            handler = null;
+            newThread.quitSafely();
             return;
         }
-        running = true;
+        if (!sessionStartLogged) {
+            sessionStartLogged = true;
+            Logx.i(TAG, "sensor session start requestedHz=" + (int) REQUESTED_HZ);
+        }
         Logx.i(TAG, "sensor started requestedHz=" + (int) REQUESTED_HZ);
+        synchronized (callbackLock) {
+            thread = newThread;
+            handler = newHandler;
+            listener = newListener;
+            running = true;
+        }
     }
 
     void stop() {
         if (!running) return;
-        running = false;
-        if (handler != null) handler.removeCallbacksAndMessages(null);
-        // 等待已进入的回调完成后才返回，确保随后的 reset 不会被在途样本污染。
+        final HandlerThread oldThread;
+        final Handler oldHandler;
+        final SensorEventListener oldListener;
         synchronized (callbackLock) {
+            running = false;
+            ++generation;
             rawCaptureAttempted = false;
             rawRecorder.close();
-        }
-        sensorManager.unregisterListener(this, accelerometer);
-        if (thread != null) {
-            thread.quitSafely();
-            try {
-                thread.join(200);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            oldThread = thread;
+            oldHandler = handler;
+            oldListener = listener;
             thread = null;
+            handler = null;
+            listener = null;
         }
-        handler = null;
+        if (oldHandler != null) oldHandler.removeCallbacksAndMessages(null);
+        if (oldListener != null) sensorManager.unregisterListener(oldListener, accelerometer);
+        if (oldThread != null) oldThread.quitSafely();
         lastTracking = false;
         Logx.i(TAG, "sensor stopped");
     }
 
-    @Override
-    public void onSensorChanged(SensorEvent event) {
+    private void handleSensorChanged(int session, SensorEvent event) {
         synchronized (callbackLock) {
-            if (!running || event.sensor.getType() != Sensor.TYPE_ACCELEROMETER) return;
+            if (!running || session != generation
+                    || event.sensor.getType() != Sensor.TYPE_ACCELEROMETER) {
+                return;
+            }
             final long ts = event.timestamp;
-            final boolean tracking = CadenceNative.push(
-                    event.values[0], event.values[1], event.values[2], ts);
+            if (ts <= 0) return;
+            CadenceNative.push(event.values[0], event.values[1], event.values[2], ts);
             trackSampleRate(ts);
+            final boolean tracking = CadenceNative.snapshot()[CadenceNative.TRACKING] != 0.0;
             logSummary(ts, tracking);
             if (rawCaptureEnabled) {
                 if (!rawCaptureAttempted) {
@@ -147,16 +182,22 @@ final class CadenceSensor implements SensorEventListener {
         }
     }
 
-    @Override
-    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
-
-    /** 前 1 秒按实际平均间隔估计采样率，偏差超过 2% 时让 native 重算带通。 */
+    /** 按 1 秒窗口的实际平均间隔估计采样率；首次偏差超 2% 时校准并切换 native 采样率，之后偏差超限时重算带通；相邻样本间隔超过 3 倍当前标称周期时丢弃当前窗口重新计窗。 */
     private void trackSampleRate(long ts) {
         if (rateWindowStartNs == 0 || ts <= rateWindowStartNs) {
             rateWindowStartNs = ts;
+            rateLastNs = ts;
             rateSamples = 0;
             return;
         }
+        if (ts - rateLastNs > 3.0 * NANOS_PER_SEC / calibratedHz) {
+            // 采集断档会拉低窗口均值，丢弃窗口避免误校准。
+            rateWindowStartNs = ts;
+            rateLastNs = ts;
+            rateSamples = 0;
+            return;
+        }
+        rateLastNs = ts;
         ++rateSamples;
         final long span = ts - rateWindowStartNs;
         if (span < NANOS_PER_SEC) return;
@@ -164,11 +205,11 @@ final class CadenceSensor implements SensorEventListener {
         actualHz = rateSamples * (double) NANOS_PER_SEC / span;
         final boolean inRange = actualHz >= MIN_HZ && actualHz <= MAX_HZ;
         if (!rateCalibrated) {
-            rateCalibrated = true;
             if (!inRange) {
                 Logx.w(TAG, String.format(Locale.US,
                         "rate ignored out of range actual=%.1f", actualHz));
             } else {
+                rateCalibrated = true;
                 final double requestedHz = calibratedHz;
                 if (Math.abs(actualHz - calibratedHz) > calibratedHz * RATE_TOLERANCE) {
                     CadenceNative.setSampleRate(actualHz);

@@ -1,9 +1,10 @@
 import SwiftUI
 import Combine
 
-/// 主界面 — 对应 Android activity_main.xml 布局
+/// 主界面
 struct ContentView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var timerCancellable: AnyCancellable? = nil
     @State private var showSettings = false
@@ -53,13 +54,22 @@ struct ContentView: View {
         .onAppear {
             startTimer()
             setupRemoteCommands()
+            updateIdleTimer()
         }
         .onDisappear {
             stopTimer()
+            UIApplication.shared.isIdleTimerDisabled = false
         }
-        .onChange(of: state.isRunningNotPaused) { _, newValue in
-            UIApplication.shared.isIdleTimerDisabled = newValue
+        .onChange(of: state.isRunningNotPaused) { _, _ in
+            updateIdleTimer()
         }
+        .onChange(of: scenePhase) { _, _ in
+            updateIdleTimer()
+        }
+    }
+
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = state.isRunningNotPaused && scenePhase == .active
     }
 
     // MARK: -
@@ -69,10 +79,11 @@ struct ContentView: View {
             .fill(Color.clear)
             .frame(width: 16)
             .contentShape(Rectangle())
-            .gesture(
+            .simultaneousGesture(
                 DragGesture(minimumDistance: 20)
                     .onEnded { value in
-                        if value.translation.width > 60 {
+                        let dx = value.translation.width
+                        if dx > 60 && dx > abs(value.translation.height) {
                             showSettings = true
                         }
                     }
@@ -83,15 +94,10 @@ struct ContentView: View {
     // MARK: -
 
     private func startTimer() {
+        // 计时由 AppState 按单调时钟累计，定时器只刷新显示与 Now Playing。
         let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
         timerCancellable = timer.sink { [weak state = state] _ in
-            guard let state = state else { return }
-            if state.isRunningNotPaused {
-                state.elapsedSeconds += 1
-            }
-            // 系统没有「其它 App 开始/停止播放」通知，借 1s 计时器低频探测，
-            // 及时让出 / 夺回锁屏控制权（幂等、轻量）。
-            RemoteCommandManager.shared.refreshAvailability()
+            state?.refreshElapsed()
         }
     }
 
@@ -105,24 +111,16 @@ struct ContentView: View {
     private func setupRemoteCommands() {
         RemoteCommandManager.shared.configure(
             play: { [weak state = state] in
-                if state?.isRunning == true, state?.isPaused == true {
-                    state?.resume()
-                }
+                guard let state else { return false }
+                if !state.isRunning { return state.start() }
+                if state.isPaused { return state.resume() }
+                return false
             },
             pause: { [weak state = state] in
-                if state?.isRunningNotPaused == true {
-                    state?.pause()
-                }
+                state?.pause() ?? false
             },
             toggle: { [weak state = state] in
-                guard let state = state else { return }
-                if !state.isRunning {
-                    state.start()
-                } else if state.isPaused {
-                    state.resume()
-                } else {
-                    state.pause()
-                }
+                state?.togglePlayPause() ?? false
             }
         )
     }

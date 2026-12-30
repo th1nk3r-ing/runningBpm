@@ -60,9 +60,7 @@ public final class CadenceChartView extends View {
     }
 
     public void setData(float[] history, float targetSpm, int accentColor) {
-        if (history != null) {
-            System.arraycopy(history, 0, values, 0, Math.min(history.length, HISTORY_POINTS));
-        }
+        System.arraycopy(history, 0, values, 0, HISTORY_POINTS);
         this.targetSpm = targetSpm;
         this.accentColor = accentColor;
         hasData = false;
@@ -140,7 +138,13 @@ public final class CadenceChartView extends View {
             fillPath.close();
             canvas.drawPath(fillPath, fillPaint);
             canvas.drawPath(linePath, linePaint);
-            if (index == segmentStart) ++index;
+            if (index - segmentStart == 1) {
+                final float x = left + stepX * segmentStart;
+                final float y = yFor(values[segmentStart], min, max, bottom);
+                linePaint.setStyle(Paint.Style.FILL);
+                canvas.drawCircle(x, y, 2f * density, linePaint);
+                linePaint.setStyle(Paint.Style.STROKE);
+            }
         }
 
         canvas.drawText(format(max), left - 4f * density, top + 9f * density, textPaint);
@@ -149,7 +153,7 @@ public final class CadenceChartView extends View {
     }
 
     private float yFor(float value, float min, float max, float bottom) {
-        final float ratio = (value - min) / Math.max(1f, max - min);
+        final float ratio = (value - min) / (max - min);
         return bottom - ratio * (bottom - plot.top);
     }
 

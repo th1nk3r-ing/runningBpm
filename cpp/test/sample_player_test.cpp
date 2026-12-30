@@ -44,8 +44,21 @@ int main() {
     for (int i = 0; i < 10; ++i) if (buf4[i] != 0.0f) finalZero = false;
     printf("Test 4 (finished → silence):     %s\n", finalZero ? "PASS" : "FAIL");
 
+    // Test 5：多 voice 叠加，Stop 清空所有 voice
+    constexpr float kConstant[] = {1.0f, 0.0f};
+    player.Load(kConstant, 2);
+    player.Play();
+    player.Play();
+    const float mixed = player.ReadOne();
+    const bool multiVoiceOk = (mixed == 2.0f);
+    player.Stop();
+    const float stopped = player.ReadOne();
+    const bool stopOk = (stopped == 0.0f);
+    printf("Test 5 (multi voice sum):        %s\n", multiVoiceOk ? "PASS" : "FAIL");
+    printf("Test 6 (Stop clears voices):     %s\n", stopOk ? "PASS" : "FAIL");
+
     const bool allPass = allZero && hasSignal && firstHalfSignal && secondHalfZero &&
-            finalZero;
+            finalZero && multiVoiceOk && stopOk;
     printf("\n=== %s ===\n", allPass ? "ALL PASS" : "FAILURES DETECTED");
     return allPass ? 0 : 1;
 }

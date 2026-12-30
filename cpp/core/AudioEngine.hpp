@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <thread>
 
 #include "Clock.hpp"
@@ -59,7 +60,7 @@ private:
     bool entered_ = false;
 };
 
-/** 音频回调为单一串行线程，禁止锁/分配/日志；控制线程参数经 std::atomic 交换、在 callback 入口一次性加载；Clock 仅 callback 线程访问；样本更新等待在途 callback。 */
+/** 音频回调为单一串行线程，禁止锁/分配/日志（每拍打点日志例外）；控制线程参数经 std::atomic 交换、在 callback 入口一次性加载；Clock 仅 callback 线程访问；样本更新等待在途 callback。 */
 class AudioEngine {
 public:
     enum class State : int { Idle = 0, Running = 1, Paused = 2 };
@@ -71,15 +72,40 @@ public:
     ~AudioEngine() { Stop(); }
 
     void Start(double bpm) noexcept {
-        bpm_.store(beat::SanitizeBpm(bpm), std::memory_order_relaxed);
-        beatSeq_.store(0, std::memory_order_relaxed);
-        framesRendered_.store(0, std::memory_order_relaxed);
-        // generation 合并请求：callback 应用最新 BPM 并重置相位
-        startGeneration_.fetch_add(1, std::memory_order_release);
+        if (IsAudioCallbackThread()) return;
+        std::lock_guard<std::mutex> controlLock(controlMutex_);
+        state_.store(State::Idle, std::memory_order_release);
+        {
+            SampleUpdateScope scope(*this);
+            while (callbacksInFlight_.load(std::memory_order_seq_cst) != 0) {
+                std::this_thread::yield();
+            }
+            bpm_.store(beat::SanitizeBpm(bpm), std::memory_order_relaxed);
+            beatSeq_.store(0, std::memory_order_relaxed);
+            framesRendered_.store(0, std::memory_order_relaxed);
+            pendingChimeTriggers_.store(0, std::memory_order_relaxed);
+            tickPlayer_.Stop();
+            tickLoPlayer_.Stop();
+            chimePlayer_.Stop();
+            currentHeavy_ = true;
+            pauseVoiceResetPending_.store(false, std::memory_order_release);
+            // generation 合并请求：callback 应用最新 BPM 并重置相位
+            startGeneration_.fetch_add(1, std::memory_order_release);
+        }
+        // 等加载期间被拒绝的回调退出后再发布 Running，避免其随后看到 Running 而静音推进时间轴
+        while (callbacksInFlight_.load(std::memory_order_seq_cst) != 0) {
+            std::this_thread::yield();
+        }
         state_.store(State::Running, std::memory_order_release);
     }
 
     void Stop() noexcept {
+        if (IsAudioCallbackThread()) {
+            state_.store(State::Idle, std::memory_order_release);
+            pendingChimeTriggers_.store(0, std::memory_order_relaxed);
+            return;
+        }
+        std::lock_guard<std::mutex> controlLock(controlMutex_);
         state_.store(State::Idle, std::memory_order_release);
         pendingChimeTriggers_.store(0, std::memory_order_relaxed);
         SampleUpdateScope scope(*this);
@@ -94,6 +120,8 @@ public:
     }
 
     void Pause() noexcept {
+        std::unique_lock<std::mutex> controlLock(controlMutex_, std::defer_lock);
+        if (!IsAudioCallbackThread()) controlLock.lock();
         state_.store(State::Paused, std::memory_order_release);
         pendingChimeTriggers_.store(0, std::memory_order_relaxed);
         // 流可能暂停后不再回调，由下一次音频回调（含 Resume 后首个）停止并清空 voice
@@ -101,13 +129,16 @@ public:
     }
 
     void Resume() noexcept {
-        if (state_.load(std::memory_order_acquire) == State::Paused) {
-            state_.store(State::Running, std::memory_order_release);
-        }
+        std::unique_lock<std::mutex> controlLock(controlMutex_, std::defer_lock);
+        if (!IsAudioCallbackThread()) controlLock.lock();
+        State expected = State::Paused;
+        state_.compare_exchange_strong(expected, State::Running,
+                                       std::memory_order_release,
+                                       std::memory_order_acquire);
     }
 
     void SetBpm(double bpm) noexcept {
-        // NaN/Inf/0/负数会让 Clock 进入"参数已变但节奏不变"的不可自愈状态。
+        // 非有限 BPM 回落默认值、越界夹取，避免 framesPerTick 退化。
         bpm_.store(beat::SanitizeBpm(bpm), std::memory_order_relaxed);
     }
 
@@ -139,7 +170,9 @@ public:
     }
 
     void TriggerChime() noexcept {
-        if (state_.load(std::memory_order_relaxed) != State::Running) return;
+        std::unique_lock<std::mutex> controlLock(controlMutex_, std::defer_lock);
+        if (!IsAudioCallbackThread()) controlLock.lock();
+        if (state_.load(std::memory_order_acquire) != State::Running) return;
         // Voice 由 callback 线程独占，控制线程只排队有界请求
         unsigned pending = pendingChimeTriggers_.load(std::memory_order_relaxed);
         while (pending < SamplePlayer::kVoices &&
@@ -196,11 +229,15 @@ public:
             }
             ~CallbackFlightGuard() { count.fetch_sub(1, std::memory_order_seq_cst); }
         } callbackFlightGuard{callbacksInFlight_};
-        // 标记当前线程在音频回调内：Load* 据此拒绝更新（否则会等自己退出 → 死锁）
+        // 标记当前线程属于哪个引擎的音频回调：防止同实例 Load* 自等死锁，跨实例仍可正常调用
         struct AudioThreadScope {
-            AudioThreadScope() noexcept { inAudioCallback_ = true; }
-            ~AudioThreadScope() noexcept { inAudioCallback_ = false; }
-        } audioThreadScope;
+            const AudioEngine* previous;
+            explicit AudioThreadScope(const AudioEngine* owner) noexcept
+                : previous(audioCallbackOwner_) {
+                audioCallbackOwner_ = owner;
+            }
+            ~AudioThreadScope() noexcept { audioCallbackOwner_ = previous; }
+        } audioThreadScope(this);
 #ifndef NDEBUG
         if (callbackActive_.test_and_set(std::memory_order_acquire)) {
             assert(false && "AudioEngine::OnAudioCallback must not be reentrant");
@@ -249,7 +286,12 @@ public:
         // 每拍回调注册信息一次性快照（seqlock），循环内只用局部变量
         const TickCallbackSnapshot tickCb = LoadTickCallback();
         // 两路 player 都要推进以让长尾自然结束，只混入当前拍对应的一路
+        int processedFrames = 0;
         for (int i = 0; i < numFrames; ++i) {
+            if (state_.load(std::memory_order_acquire) != State::Running) {
+                WriteSilence(out + i, numFrames - i);
+                break;
+            }
             if (clock_.Advance()) {
                 const std::uint64_t beatSeq =
                         beatSeq_.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -271,8 +313,13 @@ public:
             float tickSample = currentHeavy_ ? hiSample : loSample;
             float chimeSample = chimePlayer_.ReadOne();
             out[i] = tickSample * tickGain + chimeSample * chimeGain;
+            processedFrames = i + 1;
+            if (state_.load(std::memory_order_acquire) != State::Running) {
+                WriteSilence(out + i + 1, numFrames - i - 1);
+                break;
+            }
         }
-        framesRendered_.fetch_add(static_cast<std::uint64_t>(numFrames),
+        framesRendered_.fetch_add(static_cast<std::uint64_t>(processedFrames),
                                   std::memory_order_relaxed);
 
         Limiter::ProcessHard(out, numFrames);
@@ -347,10 +394,14 @@ private:
         bool entered_;
     };
 
+    [[nodiscard]] bool IsAudioCallbackThread() const noexcept {
+        return audioCallbackOwner_ == this;
+    }
+
     [[nodiscard]] bool BeginSampleUpdate() noexcept {
         // 实时线程上直接拒绝：它会等 activeCallbacks_ 归零，也就是等自己；
         // 不能用 assert，abort 会拖死整机音频
-        if (inAudioCallback_) return false;
+        if (IsAudioCallbackThread()) return false;
         while (sampleUpdateLock_.test_and_set(std::memory_order_acquire)) {
             std::this_thread::yield();
         }
@@ -375,6 +426,8 @@ private:
     std::atomic<unsigned> activeCallbacks_{0};
     std::atomic<unsigned> callbacksInFlight_{0};
     std::atomic_flag sampleUpdateLock_ = ATOMIC_FLAG_INIT;
+    // 串行化控制侧状态转换与 pending 计数；音频回调永不获取。
+    std::mutex controlMutex_;
     std::atomic_flag callbackActive_ = ATOMIC_FLAG_INIT;
     std::atomic<unsigned> pendingChimeTriggers_{0};
     std::atomic<bool> pauseVoiceResetPending_{false};
@@ -402,6 +455,6 @@ private:
     std::atomic<void*> tickCallbackUserData_{nullptr};
     std::atomic<unsigned> tickCallbackSeq_{0};
 
-    // 仅音频回调线程为 true；供 Load* 拒绝在实时线程上做样本更新。
-    static inline thread_local bool inAudioCallback_ = false;
+    // 当前线程正在为哪个 AudioEngine 执行音频回调；供控制/加载方法判断是否本实例回调。
+    static inline thread_local const AudioEngine* audioCallbackOwner_ = nullptr;
 };

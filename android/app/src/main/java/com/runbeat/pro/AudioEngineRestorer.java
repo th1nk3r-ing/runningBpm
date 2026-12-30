@@ -17,7 +17,23 @@ final class AudioEngineRestorer {
         {"sounds/audios/downbeat.wav", "sounds/audios/upbeat.wav"},
     };
 
+    private static boolean defaultSamplesLoaded;
+    private static int loadedTimbreIndex = -1;
+
     private AudioEngineRestorer() {}
+
+    static boolean isDefaultSamplesLoaded() {
+        return defaultSamplesLoaded;
+    }
+
+    static int getLoadedTimbreIndex() {
+        return loadedTimbreIndex;
+    }
+
+    static void resetSampleCache() {
+        defaultSamplesLoaded = false;
+        loadedTimbreIndex = -1;
+    }
 
     /**
      * 查询系统是否正有其它音频在播放，并告知 native 开流策略：
@@ -30,19 +46,24 @@ final class AudioEngineRestorer {
     }
 
     static boolean loadDefaultSamples(Context context) {
-        return AudioEngine.nativeLoadWavAssets(
+        boolean loaded = AudioEngine.nativeLoadWavAssets(
                 context.getAssets(),
                 SOUND_PACKS[0][0],
                 SOUND_PACKS[0][1],
-                "chime.wav");
+                null);
+        defaultSamplesLoaded = loaded;
+        loadedTimbreIndex = loaded ? 0 : -1;
+        return loaded;
     }
 
     static boolean loadSoundPack(Context context, int timbreIndex) {
         if (timbreIndex < 0 || timbreIndex >= SOUND_PACKS.length) return false;
-        return AudioEngine.nativeLoadSoundPack(
+        boolean loaded = AudioEngine.nativeLoadSoundPack(
                 context.getAssets(),
                 SOUND_PACKS[timbreIndex][0],
                 SOUND_PACKS[timbreIndex][1]);
+        if (loaded) loadedTimbreIndex = timbreIndex;
+        return loaded;
     }
 
     static boolean restorePlaybackState(double bpm, boolean paused) {

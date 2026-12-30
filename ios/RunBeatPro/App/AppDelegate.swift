@@ -17,13 +17,17 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
     /// 通话结束兜底是否已替 `.ended` 完成恢复。若已恢复，迟到的 `.ended` 不得再
     /// 重启 driver —— 保证「单次、幂等」的恢复。
     private var fallbackDidResume = false
+    private var callFallbackWorkItem: DispatchWorkItem?
+    private var callFallbackGeneration: UInt64 = 0
+
+    private static var audioSessionConfigured = false
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         AudioEngineBridge.setupLogging()
-        configureAudioSession()
+        Self.configureAudioSessionIfNeeded()
         observeAudioSessionEvents()
         callObserver.setDelegate(self, queue: .main)
         callInProgress = !callObserver.calls.isEmpty
@@ -31,13 +35,23 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
     }
 
     deinit {
+        cancelCallFallback()
         callObserver.setDelegate(nil, queue: nil)
         removeAudioSessionObservers()
     }
 
     // MARK: - AudioSession
 
-    private func configureAudioSession() {
+    /// 幂等启动配置：确保在首次创建 AudioEngineBridge/AudioUnit 前完成。
+    static func configureAudioSessionIfNeeded() {
+        guard !audioSessionConfigured else { return }
+        if configureAudioSession() {
+            audioSessionConfigured = true
+        }
+    }
+
+    @discardableResult
+    private static func configureAudioSession() -> Bool {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(
@@ -47,8 +61,10 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
             )
             try session.setActive(true)
             AudioEngineBridge.logInfo("AudioSession", message: "configured: playback + mixWithOthers")
+            return true
         } catch {
             AudioEngineBridge.logError("AudioSession", message: "configuration failed: \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -71,8 +87,8 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
             forName: AVAudioSession.routeChangeNotification,
             object: session,
             queue: .main
-        ) { [weak self] _ in
-            self?.handleAudioRouteChange()
+        ) { [weak self] notification in
+            self?.handleAudioRouteChange(notification)
         })
         // 媒体服务被系统重置（如系统音频守护进程崩溃恢复）后，会话与流都失效，
         // 需重新配置并让桥接按新硬件重建流，否则会一直无声。
@@ -89,14 +105,30 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
         AudioEngineBridge.logWarn("AudioSession", message: "media services were reset — reconfiguring")
         // 重置后旧的观察者可能失效：先全部卸载再重装（幂等）。
         removeAudioSessionObservers()
-        configureAudioSession()
+        Self.audioSessionConfigured = Self.configureAudioSession()
         observeAudioSessionEvents()
         // 若正在运行，按新硬件重建 / 重启流（Paused/Idle 时保持不出声）。
         AudioEngineBridge.shared().handleMediaServicesReset()
         RemoteCommandManager.shared.refreshAvailability()
     }
 
-    private func handleAudioRouteChange() {
+    private func handleAudioRouteChange(_ notification: Notification) {
+        if let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+           let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason),
+           reason == .oldDeviceUnavailable {
+            let bridge = AudioEngineBridge.shared()
+            if bridge.wantsPlayback {
+                cancelCallFallback()
+                bridge.pause()
+                NotificationCenter.default.post(
+                    name: NSNotification.Name.RunBeatAudioInterruptionRequiresPause,
+                    object: nil
+                )
+                AudioEngineBridge.logInfo("AudioSession", message: "route change: old device unavailable, paused")
+            }
+            RemoteCommandManager.shared.refreshAvailability()
+            return
+        }
         do {
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
@@ -113,22 +145,52 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
     /// 不依赖 delegate 回调时序，避免中断到达时状态过期。
     private var isCallActive: Bool { !callObserver.calls.isEmpty }
 
+    private func cancelCallFallback() {
+        callFallbackGeneration &+= 1
+        callFallbackWorkItem?.cancel()
+        callFallbackWorkItem = nil
+    }
+
     func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
         let active = !callObserver.calls.isEmpty
         let wasActive = callInProgress
         callInProgress = active
+        if active {
+            cancelCallFallback()
+            fallbackDidResume = false
+            return
+        }
+        guard wasActive else { return }
+        cancelCallFallback()
         // 仅在通话结束（有 → 无）且此前因通话停过流时兜底恢复；未停过流无需处理
-        guard wasActive, !active, suspendedForCall else { return }
+        guard suspendedForCall else { return }
         // 正常情况下 `.ended + shouldResume` 会立即恢复，这里延迟一小段再检查：
         // 仅当 `.ended` 始终未到（挂起标记仍在）时才自行恢复兜底 —— 单次、幂等。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self, self.suspendedForCall else { return }
+        scheduleCallFallback(generation: callFallbackGeneration)
+    }
+
+    private func scheduleCallFallback(generation: UInt64) {
+        let item = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.callFallbackGeneration == generation,
+                  !self.isCallActive,
+                  self.suspendedForCall else { return }
+            self.callFallbackWorkItem = nil
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+                AudioEngineBridge.logError("AudioSession", message: "call fallback reactivation failed: \(error.localizedDescription)")
+                self.scheduleCallFallback(generation: generation)
+                return
+            }
             self.suspendedForCall = false
             self.fallbackDidResume = true
             AudioEngineBridge.shared().handleAudioInterruptionEndedShouldResume(true)
             AudioEngineBridge.logInfo("AudioSession", message: "call ended: fallback resume (no .ended received)")
             RemoteCommandManager.shared.refreshAvailability()
         }
+        callFallbackWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
     }
 
     // MARK: - Audio Interruption Handling
@@ -141,28 +203,33 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
         let bridge = AudioEngineBridge.shared()
         switch type {
         case .began:
+            cancelCallFallback()
             fallbackDidResume = false
-            // 仅当节拍器确实在发声时才需要处理；停止 / 暂停态无需重激活。
-            let wasAudible = bridge.isRunning && !bridge.isPaused
+            // 播放意图为 Running（含启动/恢复失败重试）才需要处理；Idle / 用户暂停无需重激活。
+            let wantsPlayback = bridge.wantsPlayback
             if isCallActive {
                 // 通话中断：不尝试重激活（mixWithOthers 下可能「假成功」而无声），
-                // 直接走既有停流路径，意图保持 Running，待恢复。
-                if wasAudible {
+                // 直接走挂起路径，意图保持 Running，待恢复。
+                if wantsPlayback {
                     suspendedForCall = true
                 }
                 bridge.handleAudioInterruptionBegan()
-                AudioEngineBridge.logWarn("AudioSession", message: "interruption began during call: driver stopped")
-            } else if wasAudible {
+                AudioEngineBridge.logWarn("AudioSession", message: "interruption began during call: playback suspended")
+            } else if wantsPlayback {
                 // 非通话（如音乐 App 抢占会话）：先尝试重新并入混音，通常可不停拍。
                 do {
                     try AVAudioSession.sharedInstance().setActive(true)
                     AudioEngineBridge.logInfo("AudioSession", message: "interruption began: reactivated, staying in mix")
                 } catch {
                     bridge.handleAudioInterruptionBegan()
-                    AudioEngineBridge.logError("AudioSession", message: "interruption began: reactivation failed (\(error.localizedDescription)), driver stopped")
+                    AudioEngineBridge.logError("AudioSession", message: "interruption began: reactivation failed (\(error.localizedDescription)), playback suspended")
                 }
+            } else {
+                // 已暂停等非运行态也要登记中断，阻止中断期间恢复；Idle 在桥接侧无操作。
+                bridge.handleAudioInterruptionBegan()
             }
         case .ended:
+            cancelCallFallback()
             let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let shouldResume = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
                     .contains(.shouldResume)
@@ -186,10 +253,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, CXCallObserverDelegate {
         }
         // 中断前后其它音频状态可能变化，刷新锁屏控制权归属。
         RemoteCommandManager.shared.refreshAvailability()
-    }
-
-    func applicationWillResignActive(_ application: UIApplication) {
-        // App 进入后台 — 音频由后台 audio mode 自动维持
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {

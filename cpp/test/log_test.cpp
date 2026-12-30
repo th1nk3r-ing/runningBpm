@@ -1,16 +1,27 @@
 #include "../core/Log.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <sstream>
 #include <string>
+#include <sys/wait.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 namespace {
+
+std::vector<std::string> tempDirs;
 
 std::string ReadFile(const std::string& path) {
     std::ifstream in(path);
@@ -41,12 +52,102 @@ bool NewDir(std::string& out) {
         return false;
     }
     out = dir;
+    tempDirs.emplace_back(out);
     return true;
 }
 
+void CleanupTempDirs() {
+    for (const auto& dir : tempDirs) {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
 }
 
-int main() {
+std::string ResolveSelfExecutable(const char* argv0) {
+    std::error_code ec;
+    const auto procSelf = std::filesystem::canonical("/proc/self/exe", ec);
+    if (!ec) return procSelf.string();
+#ifdef __APPLE__
+    char path[4096];
+    uint32_t size = sizeof(path);
+    if (_NSGetExecutablePath(path, &size) == 0) {
+        const auto canonical = std::filesystem::canonical(path, ec);
+        return ec ? std::string(path) : canonical.string();
+    }
+#endif
+    const auto absolute = std::filesystem::absolute(argv0, ec);
+    return ec ? std::string(argv0) : absolute.string();
+}
+
+bool ExitWithoutShutdownIsClean(const std::string& self) {
+    const pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        execl(self.c_str(), self.c_str(), "--exit-without-shutdown",
+              static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    int status = 0;
+    for (;;) {
+        const pid_t waited = waitpid(pid, &status, WNOHANG);
+        if (waited == pid) {
+            return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        }
+        if (waited < 0 && errno != EINTR) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            return false;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+class CaptureSink final : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    bool Contains(const std::string& needle) {
+        std::lock_guard<std::mutex> lock(textMutex_);
+        return text_.find(needle) != std::string::npos;
+    }
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override {
+        std::lock_guard<std::mutex> lock(textMutex_);
+        text_.append(msg.payload.data(), msg.payload.size());
+        text_.push_back('\n');
+    }
+    void flush_() override {}
+
+private:
+    std::mutex textMutex_;
+    std::string text_;
+};
+
+class ThrowSink final : public spdlog::sinks::base_sink<std::mutex> {
+protected:
+    void sink_it_(const spdlog::details::log_msg&) override {
+        throw std::runtime_error("sink failure");
+    }
+    void flush_() override {}
+};
+
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--exit-without-shutdown") {
+        beat::log::Init({std::string(), spdlog::level::trace, std::size_t(1) << 20, 1, false});
+        if (auto* tick = beat::log::TickLogger()) {
+            tick->log(spdlog::level::trace, "{}", "exit-without-shutdown");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return 0;
+    }
+
     std::string logDir;
     if (!NewDir(logDir)) return 1;
     int failed = 0;
@@ -265,6 +366,60 @@ int main() {
     printf("tick log: ready=%s landed=%s dropped-reported=%s\n", tickLoggerReady ? "yes" : "no",
            beatLanded ? "yes" : "no", dropReported ? "yes" : "no");
 
+    // tick logger 不进公共 registry，也不复用同名普通 logger
+    std::string tickRegDir;
+    if (!NewDir(tickRegDir)) return 1;
+    auto normalBeat = beat::log::Get("RunBeat-Beat");
+    beat::log::Init({tickRegDir, spdlog::level::trace, std::size_t(4) << 20, 3, true});
+    spdlog::logger* liveTick = beat::log::TickLogger();
+    const bool tickPrivate = check("tick logger private",
+                                   liveTick != nullptr && liveTick != normalBeat.get() &&
+                                   spdlog::get("RunBeat-Beat") == normalBeat);
+    if (liveTick != nullptr) liveTick->log(spdlog::level::trace, "{}", "private-tick");
+    normalBeat->info("regular-beat");
+    beat::log::Shutdown();
+    normalBeat.reset();
+    const std::string tickRegLog = ReadFile(tickRegDir + "/runbeat.log");
+    const bool tickPathOk = check("tick logger separate from registry",
+                                  Contains(tickRegLog, "private-tick") &&
+                                  Contains(tickRegLog, "regular-beat"));
+    printf("tick registry: private=%s separate=%s\n", tickPrivate ? "yes" : "no",
+           tickPathOk ? "yes" : "no");
+
+    // 写失败经系统 sink 告警且不递归写 gate；系统 sink 抛异常不阻断文件通道
+    std::string failDir;
+    if (!NewDir(failDir)) return 1;
+    beat::log::Init({failDir, spdlog::level::trace, std::size_t(1) << 20, 3, true});
+    auto capture = std::make_shared<CaptureSink>();
+    auto throwing = std::make_shared<ThrowSink>();
+    auto& st = beat::log::detail::state();
+    st.tickSystemSink = capture;
+    st.gate->add_sink(throwing);
+    spdlog::logger* failTick = beat::log::TickLogger();
+    if (failTick != nullptr) failTick->log(spdlog::level::trace, "{}", "write-fail");
+    bool warned = false;
+    for (int i = 0; i < 200 && !warned; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        warned = capture->Contains("beat log write failed=1");
+    }
+    const bool writeFailWarned = check("write failure warning", warned);
+    const bool writeFailConsumed =
+            check("write failure counter consumed", beat::log::detail::beatQueue().TakeWriteFailures() == 0);
+    st.gate->remove_sink(throwing);
+    st.tickSystemSink = throwing;
+    if (failTick != nullptr) {
+        for (int i = 0; i < 4000; ++i) failTick->log(spdlog::level::trace, "drop={}", i);
+    }
+    beat::log::Shutdown();
+    const std::string failLog = ReadFile(failDir + "/runbeat.log");
+    const bool systemThrowKeepsFile =
+            check("system sink throw keeps file channel", Contains(failLog, "beat log dropped="));
+    const bool writeFailNotInFile =
+            check("write failure warning skips file", !Contains(failLog, "beat log write failed="));
+    printf("write failure: warned=%s consumed=%s system-throw-file=%s not-in-file=%s\n",
+           writeFailWarned ? "yes" : "no", writeFailConsumed ? "yes" : "no",
+           systemThrowKeepsFile ? "yes" : "no", writeFailNotInFile ? "yes" : "no");
+
     // 目录不可写时降级，不抛不崩
     beat::log::Init({"/dev/null/nope", spdlog::level::trace, std::size_t(1) << 20, 3, true});
     beat::log::Get("BadDir")->info("survived-bad-dir");
@@ -272,7 +427,8 @@ int main() {
     const bool degraded = check("unwritable dir degraded", !FileExists("/dev/null/nope/runbeat.log"));
     printf("unwritable dir degraded: %s\n", degraded ? "yes" : "no");
 
-    beat::log::Get("PreInit")->info("pre-init");
+    auto preInitLogger = beat::log::Get("PreInit");
+    preInitLogger->info("before-init");
     beat::log::SetFileEnabled(true);              // 未 Init，不得建文件
     beat::log::Shutdown();                        // 未 Init，应为 no-op
     std::string cycleDir;
@@ -280,19 +436,22 @@ int main() {
     beat::log::Init({cycleDir, spdlog::level::trace, std::size_t(1) << 20, 3, true});
     beat::log::Get("Cycle")->info("cycle-line");
     beat::log::Get("Cycle")->trace("cycle-trace");
+    preInitLogger->info("pre-init-bound");
     beat::log::Shutdown();
     beat::log::Shutdown();  // 重复 Shutdown
     beat::log::Init({cycleDir, spdlog::level::trace, std::size_t(1) << 20, 3, true});
     beat::log::Get("Cycle2")->info("cycle-reinit");
-    beat::log::Get("PreInit")->info("late-bound");  // Init 前创建的 logger 也应挂上文件
     beat::log::Shutdown();
     const std::string cycleLog = ReadFile(cycleDir + "/runbeat.log");
     const bool cycleTrace = Contains(cycleLog, "cycle-trace");  // release 构建同样保留 trace
+    const bool preInitOk = check("pre-init logger writes after init",
+                                 Contains(cycleLog, "pre-init-bound") &&
+                                 !Contains(cycleLog, "before-init"));
     const bool cycleOk = check("lifecycle edges",
                                Contains(cycleLog, "cycle-line") && Contains(cycleLog, "cycle-reinit") &&
-                               Contains(cycleLog, "late-bound") && cycleTrace);
-    printf("lifecycle edges: %s (trace-in-release=%s)\n", cycleOk ? "yes" : "no",
-           cycleTrace ? "yes" : "no");
+                               cycleTrace);
+    printf("lifecycle edges: %s, pre-init=%s (trace-in-release=%s)\n", cycleOk ? "yes" : "no",
+           preInitOk ? "yes" : "no", cycleTrace ? "yes" : "no");
 
     // Shutdown 后开开关不得按旧目录重开；换目录后必须写新目录
     std::string reopenDir;
@@ -311,6 +470,11 @@ int main() {
     printf("reopen after shutdown blocked=%s, new dir honored=%s\n", noReopen ? "yes" : "no",
            newDirUsed ? "yes" : "no");
 
+    const bool exitClean =
+            check("exit without shutdown", ExitWithoutShutdownIsClean(ResolveSelfExecutable(argv[0])));
+    printf("exit without shutdown: %s\n", exitClean ? "yes" : "no");
+
+    CleanupTempDirs();
     printf("\n=== %s ===\n", failed == 0 ? "PASS" : "FAIL");
     return failed == 0 ? 0 : 1;
 }

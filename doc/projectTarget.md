@@ -111,7 +111,7 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
 | --- | --- | --- |
 | **算法层漂移** | 0 采样/小时（无累积量化误差） | 相位累加器（Double Precision） |
 | **绝对时间精度** | 仅受硬件晶振限制（典型 ~20 ppm，月误差秒级） | 跟随音频时钟，跑步场景完全可接受 |
-| **BPM 范围** | 150 - 190 (支持 0.1 精度) | 逐采样计算逻辑 |
+| **BPM 范围** | 120 - 220；Android 支持 0.1 精度（滑块），iOS 当前整数步进（±1/±5）并取整显示 | 逐采样计算逻辑 |
 | **CPU 负载** | < 1% | NDK 原生运算 |
 | **后台稳定性** | 连续运行 4h+ 不中断 | 核心服务常驻 + 电源白名单 |
 
@@ -170,10 +170,10 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
 #### 11.2 级别与 tag
 
 * 级别：`trace/debug/info/warn/error/critical`，全局默认 `trace`，release 同样保留。门面入口：C++ 直连 `->trace/debug/info/warn/error/critical`；Android 为 `Logx.t/d/i/w/e`（`critical` 只有常量与 native 通道，无封装方法）；iOS 为 `logInfo/logWarn/logError`。
-* 级别口径：`error` 给「功能不可用」（Android 样本加载失败、流 / AudioUnit 创建失败）；`warn` 给「降级但仍可用」（iOS 样本加载失败保留原音色/强拍、流断开待重建、EXCLUSIVE 回落 SHARED、会话被重置、启动/恢复失败后可重试）；`info` 给状态迁移与周期性观测（`RunBeat-Stats`、`RunBeat-XRun`、步频跟踪边界与会话小结）；`trace` 给高频数值（每拍、`nativeSetBpm`）；`debug` 给 1 Hz 级采样行（步频汇总）与约 5 次/秒的原始加速度分块行（`cadence_raw`）。
+* 级别口径：`error` 给「功能不可用」（Android 样本加载失败、流 / AudioUnit 创建失败）；`warn` 给「降级但仍可用」（iOS 样本加载失败保留原音色/强拍、流断开待重建、EXCLUSIVE 回落 SHARED、会话被重置、启动/恢复失败后可重试）；`info` 给状态迁移与周期性观测（`RunBeat-Stats`、`RunBeat-XRun`、步频传感器/进程边界、跟踪边界与会话小结）；`trace` 给高频数值（每拍、`nativeSetBpm`）；`debug` 给 1 Hz 级采样行（步频汇总）与约 5 次/秒的原始加速度分块行（`cadence_raw`）。
 * tag 沿用原 logcat 标签：`RunBeat-Native`、`RunBeat-Beat`、`RunBeat-Stats`、`RunBeat-XRun`、`RunBeat-Service`、`RunBeat-Cadence`、`RunBeat-UI`、`AudioEngineBridge`、`AudioUnit`、`AudioSession`、`RemoteCommand`。
 * `AudioEngine` 不是门面 tag：只用于 `librunbeat.so` 加载失败时的 `android.util.Log` 兜底。
-* 步频链路走 `RunBeat-Cadence`：`info` 记传感器起停、首次采样率校准（`rate calibrated requested=… actual=…`）、原始采集起停（`raw capture started/stopped file=runbeat.log samples=… bytes=…`）、`tracking acquired/lost`、会话小结；`warn` 记实测采样率偏离当前生效采样率（初始 200 Hz）2% 以上触发的带通重算（运行中 `rate rebalanced calibrated=… actual=…`），超出 50–2000 Hz 记 `rate ignored out of range` 且不更新校准基准；`error` 记传感器缺失或注册失败；`debug` 记 1 Hz 汇总行（跟踪中 1 s、空闲 5 s，带 `cadence/avg/max/acc/steps/env/tracking` 与实际采样率）与原始加速度分块行 `cadence_raw`（约 2 KB/块，约 5 次/秒）。会话小结在 START / RESTART / 各完全停止入口时各一条，只有步数大于 0 才写。
+* 步频链路走 `RunBeat-Cadence`：`info` 记传感器起停（`sensor started/stopped`）、新 Service/CadenceSensor 实例首次 start 的边界 `sensor session start requestedHz=200`（只重置采样率校准与流窗口并 `SetSampleRate(200)`，不重置累计统计/历史）、首个合法窗口完成的首次采样率校准（`rate calibrated requested=… actual=…`）、原始采集起停（`raw capture started/stopped file=runbeat.log samples=… bytes=…`）、`tracking acquired/lost`、会话小结（`session avg/max/acc/steps/sec`）；`RunBeat-Native` 的 `info` 记新进程首次初始化 native 引擎（`nativeInit`，对应全新 `gDetector`）；`warn` 记首次与后续窗口超出 50–2000 Hz（`rate ignored out of range actual=…`，不更新校准基准，首次校准前保持未校准）以及校准完成后运行中实测采样率偏离当前生效校准基准超过 2% 触发的带通重算（`rate rebalanced calibrated=… actual=…`）；`error` 记传感器缺失或注册失败；`debug` 记 1 Hz 汇总行（跟踪中 1 s、空闲 5 s，带 `cadence/avg/max/acc/steps/env/tracking/requestedHz/actualHz/trackedSteps`）与原始加速度分块行 `cadence_raw`（约 2 KB/块，约 5 次/秒）。会话小结在 START / RESTART / 各完全停止入口时各一条，只有步数大于 0 才写。
 * 用户操作统一走 `RunBeat-UI`：一次操作一条 `info`（双端共用：`start/pause/resume/restart`、`bpm`、`volume`、`gain`、`accent`、`timbre`、`theme`、`language`、`lock`/`unlock`/`auto-lock`、`file log on/off`；Android 额外：`stop`、`stats`、权限结果），设置类用「值 + 名称」，失败分支走 `warn`。连续输入（BPM 长按、音量滑块）只在停手且值真的变化时记一条，不逐帧打点。
 
 #### 11.3 sink

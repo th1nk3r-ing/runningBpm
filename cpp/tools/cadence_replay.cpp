@@ -15,6 +15,8 @@ namespace {
 constexpr char kUsage[] = "usage: cadence_replay <runbeat.log> [--target <spm>]\n";
 constexpr char kRawTag[] = "[RunBeat-Cadence] cadence_raw ";
 constexpr char kUiTag[] = "[RunBeat-UI] ";
+constexpr char kNativeInitTag[] = "[RunBeat-Native] nativeInit";
+constexpr char kSensorSessionStartTag[] = "[RunBeat-Cadence] sensor session start";
 constexpr char kSensorStartedTag[] = "[RunBeat-Cadence] sensor started";
 constexpr char kSensorStoppedTag[] = "[RunBeat-Cadence] sensor stopped";
 constexpr char kSessionTag[] = "[RunBeat-Cadence] session avg=";
@@ -29,25 +31,35 @@ struct RateCalibration {
     double calibratedHz = kRequestedHz;
     double actualHz = 0.0;
     std::int64_t windowStartNs = 0;
+    std::int64_t lastSampleNs = 0;
     int samples = 0;
     bool rateCalibrated = false;
 
     void Track(cadence::CadenceDetector& detector, std::int64_t ts) {
         if (windowStartNs == 0 || ts <= windowStartNs) {
             windowStartNs = ts;
+            lastSampleNs = ts;
             samples = 0;
             return;
         }
+        if (ts - lastSampleNs > 3.0 * kNanosPerSec / calibratedHz) {
+            // 采集断档会拉低窗口均值，丢弃窗口避免误校准。
+            windowStartNs = ts;
+            lastSampleNs = ts;
+            samples = 0;
+            return;
+        }
+        lastSampleNs = ts;
         ++samples;
         const std::int64_t span = ts - windowStartNs;
         if (span < kNanosPerSec) return;
         actualHz = static_cast<double>(samples) * kNanosPerSec / static_cast<double>(span);
         const bool inRange = actualHz >= kMinHz && actualHz <= kMaxHz;
         if (!rateCalibrated) {
-            rateCalibrated = true;
             if (!inRange) {
                 std::printf("rate ignored out of range actual=%.1f\n", actualHz);
             } else {
+                rateCalibrated = true;
                 const double requestedHz = calibratedHz;
                 if (std::fabs(actualHz - calibratedHz) > calibratedHz * kTolerance) {
                     detector.SetSampleRate(actualHz);
@@ -72,13 +84,30 @@ struct ReplayState {
     RateCalibration rate;
     bool lastTracking = false;
     std::int64_t lastLogNs = 0;
+    bool hasNativeInit = false;
 
     void ResetStreamState() {
         rate.windowStartNs = 0;
+        rate.lastSampleNs = 0;
         rate.samples = 0;
         rate.actualHz = 0.0;
         lastTracking = false;
         lastLogNs = 0;
+    }
+
+    void OnNativeInit() {
+        detector.Reset();
+        detector.SetSampleRate(RateCalibration::kRequestedHz);
+        rate = RateCalibration{};
+        ResetStreamState();
+    }
+
+    void OnSensorSessionStart() {
+        // 无 nativeInit 边界日志的旧文件沿用旧语义，在 session start 重置检测会话
+        if (!hasNativeInit) detector.Reset();
+        detector.SetSampleRate(RateCalibration::kRequestedHz);
+        rate = RateCalibration{};
+        ResetStreamState();
     }
 
     void OnSensorStarted() { ResetStreamState(); }
@@ -96,8 +125,9 @@ struct ReplayState {
     }
 
     void PushSample(std::int64_t ts, float x, float y, float z) {
-        const bool tracking = detector.Push(x, y, z, ts);
+        detector.Push(x, y, z, ts);
         rate.Track(detector, ts);
+        const bool tracking = detector.GetSnapshot().tracking;
 
         cadence::Snapshot s;
         bool hasSnapshot = false;
@@ -128,13 +158,13 @@ struct ReplayState {
 };
 
 bool ParseRawPayload(const char* begin, const char* end, ReplayState& state) {
+    if (begin >= end) return false;
     const char* p = begin;
-    int records = 0;
     while (p < end) {
         errno = 0;
         char* next = nullptr;
         const long long ts = std::strtoll(p, &next, 10);
-        if (errno == ERANGE || next == p || next >= end || *next != ',' || ts <= 0) return false;
+        if (errno == ERANGE || next == p || next >= end || *next != ',') return false;
         p = next + 1;
 
         auto parseComponent = [&p, end](char delim, float& out) -> bool {
@@ -143,12 +173,12 @@ bool ParseRawPayload(const char* begin, const char* end, ReplayState& state) {
             char* n = nullptr;
             const double v = std::strtod(p, &n);
             if (errno == ERANGE || n == p || n >= end || *n != delim ||
-                !std::isfinite(v) || std::fabs(v) > std::numeric_limits<float>::max()) {
+                (std::isfinite(v) && std::fabs(v) > std::numeric_limits<float>::max())) {
                 return false;
             }
             out = static_cast<float>(v);
             p = n + 1;
-            return std::isfinite(out);
+            return true;
         };
         float x = 0.0f;
         float y = 0.0f;
@@ -156,10 +186,9 @@ bool ParseRawPayload(const char* begin, const char* end, ReplayState& state) {
         if (!parseComponent(',', x) || !parseComponent(',', y) || !parseComponent(';', z)) {
             return false;
         }
-        state.PushSample(static_cast<std::int64_t>(ts), x, y, z);
-        ++records;
+        if (ts > 0) state.PushSample(static_cast<std::int64_t>(ts), x, y, z);
     }
-    return records > 0;
+    return true;
 }
 
 bool ParseUiBpm(const std::string& line, double& out) {
@@ -206,32 +235,48 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    bool hasNativeInit = false;
+    std::string line;
+    while (std::getline(file, line)) {
+        if (line.find(kNativeInitTag) != std::string::npos) {
+            hasNativeInit = true;
+            break;
+        }
+    }
+    file.clear();
+    file.seekg(0);
+
     ReplayState state;
+    state.hasNativeInit = hasNativeInit;
     state.detector.Reset();
     state.detector.SetTarget(target);
 
-    std::string line;
     std::size_t lineNo = 0;
     int rawLines = 0;
     while (std::getline(file, line)) {
         ++lineNo;
         if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.find(kNativeInitTag) != std::string::npos) {
+            state.OnNativeInit();
+            continue;
+        }
         const std::size_t tagPos = line.find(kRawTag);
         if (tagPos != std::string::npos) {
+            ++rawLines;
             const char* begin = line.c_str() + tagPos + sizeof(kRawTag) - 1;
             const char* end = line.c_str() + line.size();
             if (!ParseRawPayload(begin, end, state)) {
                 std::fprintf(stderr, "invalid cadence_raw line at line %zu\n", lineNo);
-                return 1;
             }
-            ++rawLines;
             continue;
         }
         if (!explicitTarget) {
             double bpm = 0.0;
             if (ParseUiBpm(line, bpm)) state.detector.SetTarget(bpm);
         }
-        if (line.find(kSensorStartedTag) != std::string::npos) {
+        if (line.find(kSensorSessionStartTag) != std::string::npos) {
+            state.OnSensorSessionStart();
+        } else if (line.find(kSensorStartedTag) != std::string::npos) {
             state.OnSensorStarted();
         } else if (line.find(kSensorStoppedTag) != std::string::npos) {
             state.OnSensorStopped();

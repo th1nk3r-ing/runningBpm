@@ -25,7 +25,7 @@ Java_com_runbeat_audio_Logx_nativeLogRaw(
     if (tag == nullptr || message == nullptr) return;
     // Logx 级别常量 0..5 显式映射到 spdlog 枚举，不依赖枚举顺序
     const int clamped = level < 0 ? 0 : (level > 5 ? 5 : level);
-    spdlog::level::level_enum lvl;
+    spdlog::level::level_enum lvl = spdlog::level::trace;
     switch (clamped) {
         case 0: lvl = spdlog::level::trace; break;
         case 1: lvl = spdlog::level::debug; break;
@@ -33,7 +33,6 @@ Java_com_runbeat_audio_Logx_nativeLogRaw(
         case 3: lvl = spdlog::level::warn; break;
         case 4: lvl = spdlog::level::err; break;
         case 5: lvl = spdlog::level::critical; break;
-        default: lvl = spdlog::level::trace; break;
     }
     const char* tagChars = env->GetStringUTFChars(tag, nullptr);
     const char* msgChars = env->GetStringUTFChars(message, nullptr);

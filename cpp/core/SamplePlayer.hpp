@@ -5,7 +5,7 @@
 #include <atomic>
 #include <array>
 
-/** 线程：控制线程 Load/Stop，音频回调线程 Play/ReadOne；Load() 写非活跃缓冲后翻转索引，与 ReadOne 不得并发；Play() 优先分配空闲 voice，否则复用读位置最大者（最先结束），避免截断长音色。 */
+/** 线程：控制线程 Load/Stop，音频回调线程 Play/ReadOne（Stop 亦可由音频回调调用）；Load() 写非活跃缓冲后翻转索引，与 ReadOne 不得并发；Play() 优先分配空闲 voice，否则复用读位置最大者（最先结束），避免截断长音色。 */
 class SamplePlayer {
 public:
     static constexpr int kVoices = 4;

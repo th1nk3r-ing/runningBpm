@@ -128,10 +128,19 @@ public:
         return dropped_.exchange(0, std::memory_order_relaxed);
     }
 
+    void AddWriteFailure() noexcept {
+        failed_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    std::uint32_t TakeWriteFailures() noexcept {
+        return failed_.exchange(0, std::memory_order_relaxed);
+    }
+
     /** 重新 Init 前丢弃上一次的残留记录。 */
     void Reset() noexcept {
         tail_.store(head_.load(std::memory_order_acquire), std::memory_order_release);
         dropped_.store(0, std::memory_order_relaxed);
+        failed_.store(0, std::memory_order_relaxed);
     }
 
 private:
@@ -139,6 +148,7 @@ private:
     std::atomic<std::uint32_t> head_{0};
     std::atomic<std::uint32_t> tail_{0};
     std::atomic<std::uint32_t> dropped_{0};
+    std::atomic<std::uint32_t> failed_{0};
 };
 
 inline BeatQueue& beatQueue() noexcept {
@@ -178,6 +188,11 @@ struct State {
     std::size_t count = 0;
     bool attached = false;
 
+    State() {
+        // 保证 beatQueue 先于 State 构造，从而晚于 State 析构
+        (void)beatQueue();
+    }
+
     /** 漏调 Shutdown 时也不能带着 joinable 线程退出。 */
     ~State() {
         draining.store(false, std::memory_order_relaxed);
@@ -193,6 +208,23 @@ inline State& state() noexcept {
 /** 排空队列写进 gate，文件开关因而同样生效。 */
 inline void DrainBeats() noexcept {
     auto& s = state();
+    const std::uint32_t writeFailed = beatQueue().TakeWriteFailures();
+    if (writeFailed > 0) {
+        char text[64];
+        const int len = std::snprintf(text, sizeof(text), "beat log write failed=%u", writeFailed);
+        if (len > 0) {
+            const auto size = static_cast<std::size_t>(len) < sizeof(text)
+                                      ? static_cast<std::size_t>(len)
+                                      : sizeof(text) - 1;
+            spdlog::details::log_msg msg(spdlog::string_view_t(kTickTag.data(), kTickTag.size()),
+                                         spdlog::level::warn,
+                                         spdlog::string_view_t(text, size));
+            try {
+                if (s.tickSystemSink) s.tickSystemSink->log(msg);
+            } catch (...) {
+            }
+        }
+    }
     BeatRecord record;
     while (beatQueue().Pop(record)) {
         spdlog::details::log_msg msg(record.time, spdlog::source_loc{},
@@ -202,6 +234,7 @@ inline void DrainBeats() noexcept {
         try {
             s.gate->log(msg);
         } catch (...) {
+            beatQueue().AddWriteFailure();
         }
     }
     const std::uint32_t dropped = beatQueue().TakeDropped();
@@ -216,9 +249,13 @@ inline void DrainBeats() noexcept {
                                          spdlog::level::warn,
                                          spdlog::string_view_t(text, size));
             try {
+                s.gate->log(msg);
+            } catch (...) {
+                beatQueue().AddWriteFailure();
+            }
+            try {
                 // 系统日志同样要有：文件开关关闭时缺口只能在这里看到
                 if (s.tickSystemSink) s.tickSystemSink->log(msg);
-                s.gate->log(msg);
             } catch (...) {
             }
         }
@@ -298,11 +335,11 @@ inline void SetFileEnabled(bool enabled) noexcept {
     try {
         if (!enabled) {
             if (s.attached && s.file) {
+                s.gate->remove_sink(s.file);
                 try {
-                    s.file->flush();  // 摘挂前 flush，否则要等下次挂载才写出
+                    s.file->flush();  // 先摘挂再 flush，避免摘挂瞬间的写入滞留未刷出
                 } catch (...) {
                 }
-                s.gate->remove_sink(s.file);
             }
             s.attached = false;
             return;
@@ -326,6 +363,7 @@ inline void SetFileEnabled(bool enabled) noexcept {
     }
 }
 
+/** Init 须在音频流停止后调用；期间 TickLogger 裸指针保持有效。 */
 inline void Init(const Config& config) noexcept {
     auto& s = detail::state();
     try {
@@ -334,17 +372,9 @@ inline void Init(const Config& config) noexcept {
         if (s.inited.exchange(true)) return;
 
         s.level.store(config.level, std::memory_order_relaxed);
-        try {
-            spdlog::set_level(config.level);
-        } catch (...) {
-        }
+        spdlog::set_level(config.level);
 
         try {
-            if (s.dir != config.logDir || s.bytes != config.fileBytes || s.count != config.fileCount) {
-                if (s.attached && s.file) s.gate->remove_sink(s.file);
-                s.file.reset();
-                s.attached = false;
-            }
             s.dir = config.logDir;
             s.bytes = config.fileBytes;
             s.count = config.fileCount;
@@ -353,20 +383,22 @@ inline void Init(const Config& config) noexcept {
         SetFileEnabled(config.fileEnabled);
 
         try {
-            s.tick = MakeLogger(std::string(detail::kTickTag), true);
-            if (s.tick) {
-                // 默认 handler 会在回调线程取静态锁、调 localtime 再 fprintf，这里直接丢弃
-                s.tick->set_error_handler([](const std::string&) {});
+            auto tickSinks = detail::MakeSinks(std::string(detail::kTickTag), true);
+            auto tick = std::make_shared<spdlog::logger>(std::string(detail::kTickTag),
+                                                         tickSinks.begin(), tickSinks.end());
+            tick->set_level(config.level);
+            // 默认 handler 会在回调线程取静态锁、调 localtime 再 fprintf，这里直接丢弃
+            tick->set_error_handler([](const std::string&) {});
+            s.tick = std::move(tick);
 #if defined(__ANDROID__)
-                const auto& sinks = s.tick->sinks();
-                s.tickSystemSink = sinks.empty() ? nullptr : sinks.front();
+            const auto& sinks = s.tick->sinks();
+            s.tickSystemSink = sinks.empty() ? nullptr : sinks.front();
 #elif defined(__APPLE__)
-                // 回调线程不能碰 OsLogSink 的 mutex，单独建给 drain 线程用
-                s.tickSystemSink = std::make_shared<OsLogSink>(std::string(detail::kTickTag));
+            // 回调线程不能碰 OsLogSink 的 mutex，单独建给 drain 线程用
+            s.tickSystemSink = std::make_shared<OsLogSink>(std::string(detail::kTickTag));
 #else
-                s.tickSystemSink = nullptr;
+            s.tickSystemSink = nullptr;
 #endif
-            }
         } catch (...) {
         }
 
@@ -393,6 +425,7 @@ inline void Init(const Config& config) noexcept {
     }
 }
 
+/** Shutdown 须在音频流停止后调用，之后 TickLogger 返回空。 */
 inline void Shutdown() noexcept {
     auto& s = detail::state();
     try {
@@ -404,9 +437,9 @@ inline void Shutdown() noexcept {
         spdlog::apply_all([](std::shared_ptr<spdlog::logger> logger) { logger->flush(); });
         SetFileEnabled(false);
         spdlog::shutdown();
+        s.tick.reset();
         s.tickSystemSink.reset();
         s.file.reset();
-        // tick 故意不 reset：音频线程可能仍持有裸指针，等下次 Init 覆写
     } catch (...) {
     }
 }

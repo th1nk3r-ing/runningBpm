@@ -5,7 +5,7 @@ import Combine
 @Observable
 final class AppState {
 
-    /// init 恢复持久化状态期间抑制「用户操作」日志。
+    /// init 恢复持久化状态期间抑制属性 didSet 的副作用（桥接推送、保存与日志）。
     @ObservationIgnored private var isRestoring = true
     @ObservationIgnored private var bpmLogWorkItem: DispatchWorkItem?
     @ObservationIgnored private var bpmSaveWorkItem: DispatchWorkItem?
@@ -45,6 +45,33 @@ final class AppState {
         didSet {
             updateNowPlaying()
         }
+    }
+
+    /// 单调时钟分段累计：运行段累加，暂停/停止封段，避免系统时间跳变。
+    @ObservationIgnored private var elapsedAccumulated: TimeInterval = 0
+    @ObservationIgnored private var elapsedSegmentStart: TimeInterval?
+
+    private func startElapsedSegment() {
+        guard isRunningNotPaused, elapsedSegmentStart == nil else { return }
+        elapsedSegmentStart = ProcessInfo.processInfo.systemUptime
+    }
+
+    private func sealElapsedSegment() {
+        guard let start = elapsedSegmentStart else { return }
+        elapsedAccumulated += ProcessInfo.processInfo.systemUptime - start
+        elapsedSegmentStart = nil
+    }
+
+    private func resetElapsed() {
+        elapsedSegmentStart = nil
+        elapsedAccumulated = 0
+        elapsedSeconds = 0
+    }
+
+    func refreshElapsed() {
+        guard isRunningNotPaused else { return }
+        let segment = elapsedSegmentStart.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+        elapsedSeconds = Int(elapsedAccumulated + segment)
     }
 
     var timerDisplay: String {
@@ -230,13 +257,7 @@ final class AppState {
             queue: .main
         ) { [weak self] _ in
             guard let self, self.isRunning, !self.isPaused else { return }
-            self.isPaused = true
-            RemoteCommandManager.shared.updateNowPlaying(
-                bpm: self.bpm,
-                elapsed: self.elapsedSeconds,
-                isPaused: true
-            )
-            self.cancelAutoLock()
+            self.applyEngineState(running: true, paused: true)
         }
         // 桥接内部转态（如静默流恢复的退避重试成功后真正起声）对 Swift 不可见，
         // 需借通知拉齐 isRunning/isPaused，否则 UI 会停在停止/暂停而音频已在播放。
@@ -250,14 +271,7 @@ final class AppState {
             let running = bridge.isRunning
             let paused = bridge.isPaused
             guard running != self.isRunning || paused != self.isPaused else { return }
-            self.isRunning = running
-            self.isPaused = paused
-            if running && !paused {
-                self.scheduleAutoLock()
-            } else {
-                self.cancelAutoLock()
-            }
-            self.updateNowPlaying()
+            self.applyEngineState(running: running, paused: paused)
             // 桥接内部转态可能伴随音频环境变化，刷新控制中心归属。
             RemoteCommandManager.shared.refreshAvailability()
         }
@@ -274,63 +288,94 @@ final class AppState {
 
     // MARK: - Engine Control
 
-    func start() {
-        guard !isRunning else { return }
+    private func applyEngineState(running: Bool, paused: Bool) {
+        let wasRunning = isRunningNotPaused
+        if wasRunning {
+            sealElapsedSegment()
+        }
+        isRunning = running
+        isPaused = paused
+        if running && !paused {
+            if !wasRunning {
+                startElapsedSegment()
+            }
+            scheduleAutoLock()
+        } else {
+            cancelAutoLock()
+            elapsedSeconds = Int(elapsedAccumulated)
+        }
+        updateNowPlaying()
+    }
+
+    @discardableResult
+    func start() -> Bool {
+        guard !isRunning else { return false }
         guard AudioEngineBridge.shared().start(withBpm: bpm) else {
             AudioEngineBridge.logWarn("RunBeat-UI", message: "start failed: engine unavailable")
-            return
+            return false
         }
         logUI("start bpm=\(bpmText)")
+        resetElapsed()
         isRunning = true
         isPaused = false
-        elapsedSeconds = 0
+        startElapsedSegment()
+        updateNowPlaying()
         scheduleAutoLock()
+        return true
     }
 
-    func pause() {
-        guard isRunning && !isPaused else { return }
+    @discardableResult
+    func pause() -> Bool {
+        guard isRunning && !isPaused else { return false }
         logUI("pause")
+        sealElapsedSegment()
         isPaused = true
         AudioEngineBridge.shared().pause()
-        RemoteCommandManager.shared.updateNowPlaying(
-            bpm: bpm,
-            elapsed: elapsedSeconds,
-            isPaused: true
-        )
+        elapsedSeconds = Int(elapsedAccumulated)
+        updateNowPlaying()
         cancelAutoLock()
+        return true
     }
 
-    func resume() {
-        guard isRunning && isPaused else { return }
+    @discardableResult
+    func resume() -> Bool {
+        guard isRunning && isPaused else { return false }
         guard AudioEngineBridge.shared().resume() else {
             AudioEngineBridge.logWarn("RunBeat-UI", message: "resume failed: stream unavailable")
-            return
+            return false
         }
         logUI("resume bpm=\(bpmText)")
         isPaused = false
-        RemoteCommandManager.shared.updateNowPlaying(
-            bpm: bpm,
-            elapsed: elapsedSeconds,
-            isPaused: false
-        )
+        startElapsedSegment()
+        updateNowPlaying()
         scheduleAutoLock()
+        return true
     }
 
     func restart() {
+        resetElapsed()
         AudioEngineBridge.shared().stop()
         guard AudioEngineBridge.shared().start(withBpm: bpm) else {
             isRunning = false
             isPaused = false
             cancelAutoLock()
-            RemoteCommandManager.shared.clearNowPlaying()
+            updateNowPlaying()
             AudioEngineBridge.logWarn("RunBeat-UI", message: "restart failed: engine unavailable")
             return
         }
         logUI("restart bpm=\(bpmText)")
         isRunning = true
         isPaused = false
-        elapsedSeconds = 0
+        startElapsedSegment()
+        updateNowPlaying()
         scheduleAutoLock()
+    }
+
+    @discardableResult
+    func togglePlayPause() -> Bool {
+        if !isRunning { return start() }
+        if isPaused { return resume() }
+        return pause()
     }
 
     func adjustBpm(delta: Int) {
@@ -374,14 +419,8 @@ final class AppState {
         let name = names[index]
         let directHiURL = Bundle.main.url(forResource: hiName, withExtension: "wav")
         let directLoURL = Bundle.main.url(forResource: loName, withExtension: "wav")
-        let hiURL = directHiURL ?? Bundle.main.url(forResource: "tick_hi", withExtension: "wav")
-        let loURL = directLoURL ?? Bundle.main.url(forResource: "tick_lo", withExtension: "wav")
-
-        if (directHiURL == nil && hiURL != nil) || (directLoURL == nil && loURL != nil) {
-            AudioEngineBridge.logWarn("RunBeat-UI", message: "timbre asset missing, fallback: \(index) \(name)")
-        }
-        guard let hiURL, let loURL else {
-            AudioEngineBridge.logWarn("RunBeat-UI", message: "timbre load failed: \(index) \(name)")
+        guard let hiURL = directHiURL, let loURL = directLoURL else {
+            AudioEngineBridge.logWarn("RunBeat-UI", message: "timbre asset missing: \(index) \(name)")
             return
         }
         guard AudioEngineBridge.shared().loadTickHi(withFileURL: hiURL, tickLo: loURL) else {
@@ -416,13 +455,16 @@ final class AppState {
 
     // MARK: - NowPlaying
 
-    /// 统一入口：RemoteCommandManager 内部依据 isOtherAudioPlaying 决定是否让出控制中心，
-    /// 因此所有状态变化只需调用此处。
+    /// Now Playing 统一入口：仅运行中发布（暂停时播放速率为 0），停止态清除卡片。
     private func updateNowPlaying() {
+        guard isRunning else {
+            RemoteCommandManager.shared.clearNowPlaying()
+            return
+        }
         RemoteCommandManager.shared.updateNowPlaying(
             bpm: bpm,
             elapsed: elapsedSeconds,
-            isPaused: !isRunning || isPaused
+            isPaused: isPaused
         )
     }
 
@@ -478,25 +520,28 @@ final class AppState {
     private func loadPersistedState() {
         let ud = UserDefaults.standard
 
-        bpm = ud.double(forKey: "bpm")
-        if bpm <= 0 { bpm = 180.0 }
+        let storedBpm = ud.double(forKey: "bpm")
+        if storedBpm.isFinite && storedBpm > 0 {
+            let clamped = min(220.0, max(120.0, storedBpm))
+            bpm = (clamped * 10).rounded() / 10
+        } else {
+            bpm = 180.0
+        }
 
-        let storedVolume = ud.object(forKey: "tick_volume") as? Int
-        tickVolume = Float(storedVolume ?? 80) / 100.0
+        let storedVolume = (ud.object(forKey: "tick_volume") as? Int) ?? 80
+        tickVolume = Float(min(100, max(0, storedVolume))) / 100.0
 
         if let savedMode = ud.object(forKey: "accent_mode") as? Int, savedMode >= 0, savedMode <= 5 {
             accentMode = savedMode
         } else {
             // 旧版布尔键 accent 迁移（缺省视为开启）
             accentMode = (ud.object(forKey: "accent") as? Bool ?? true) ? 0 : 1
+            ud.set(accentMode, forKey: "accent_mode")
         }
         gainLevel = ud.integer(forKey: "gain_level")
-        if gainLevel < 1 || gainLevel > 3 { gainLevel = 1 }
 
         let savedTimbre = ud.integer(forKey: "timbre")
-        if savedTimbre >= 0 && savedTimbre < Self.TIMBRE_PATHS.count {
-            timbreIndex = savedTimbre
-        }
+        let initialTimbre = (savedTimbre >= 0 && savedTimbre < Self.TIMBRE_PATHS.count) ? savedTimbre : 0
 
         let savedAccentIdx = ud.integer(forKey: "accent_index")
         if savedAccentIdx >= 0 && savedAccentIdx < Self.ACCENT_COLORS.count {
@@ -507,21 +552,13 @@ final class AppState {
 
         currentLanguage = ud.string(forKey: "language") ?? "zh"
 
-        // 恢复期 didSet 副作用已跳过：显式初始化桥接并推送最终值、写回规范化偏好。
+        // 恢复期 didSet 副作用已跳过：显式把恢复值推送到桥接。
         let bridge = AudioEngineBridge.shared()
         bridge.setBpm(bpm)
         bridge.setTickVolume(Double(tickVolume))
         bridge.setOutputGain(Double(gainLevel))
         bridge.setAccentMode(accentMode)
 
-        ud.set(bpm, forKey: "bpm")
-        ud.set(Int((tickVolume * 100).rounded()), forKey: "tick_volume")
-        ud.set(accentMode, forKey: "accent_mode")
-        ud.set(gainLevel, forKey: "gain_level")
-        ud.set(timbreIndex, forKey: "timbre")
-        ud.set(accentColorIndex, forKey: "accent_index")
-        ud.set(currentLanguage, forKey: "language")
-
-        loadTimbre(at: timbreIndex)
+        loadTimbre(at: initialTimbre)
     }
 }

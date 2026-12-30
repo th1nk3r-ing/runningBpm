@@ -21,20 +21,17 @@ static AudioEngine gEngine;
 
 static constexpr UInt32 kOutputBus = 0;
 
-// ARC 不允许非平凡 C++ 对象作 ivar，故放文件作用域；硬件采样率变化时据此重采样/重生成样本（节拍由 Clock 保持）。
+// ARC 不允许非平凡 C++ 对象作 ivar，故放文件作用域。
+// 客户端固定 48k，硬件采样率差异由 RemoteIO 转换。
 static std::vector<float> gTickHiSamples;
 static std::vector<float> gTickLoSamples;
 static std::vector<float> gChimeSamples;
-static bool gHaveChimeSamples = false;
-static int gSamplesLoadedSampleRate = 0;
-static bool gUseAssetSamples = false;
 
 @interface AudioUnitDriver : NSObject
 - (instancetype)init;
 - (BOOL)_createAudioUnit;
 - (BOOL)start;
 - (void)stop;
-@property (nonatomic, readonly) int sampleRate;
 @property (nonatomic, readonly, getter=isReady) BOOL ready;
 @end
 
@@ -42,21 +39,23 @@ static bool gUseAssetSamples = false;
 // 这是 start 失败后能够进入退避重试的关键：intent=Running 时重试会重启流。
 typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     PlaybackIntentIdle,     // stopped：不再做任何恢复/重试
-    PlaybackIntentRunning,  // want-to-run：流重建后必须启动 driver（失败→退避重试）
-    PlaybackIntentPaused,   // 用户暂停：流重建但不启动 driver
+    PlaybackIntentRunning,  // want-to-run：流重建后必须启动 driver（中断挂起除外；失败→退避重试）
+    PlaybackIntentPaused,   // 暂停：流重建但不启动 driver
 };
 
 @interface AudioEngineBridge ()
 - (void)initializeEngine;
+- (void)_postStateChangedNotificationAsync;
+- (void)_postRequiresPauseNotificationAsync;
 @end
 
 @implementation AudioEngineBridge {
     AudioUnitDriver *_driver;
-    int _sampleRate;
 
     PlaybackIntent _playbackIntent;
     BOOL _isRunning;
     BOOL _isPaused;
+    BOOL _interrupted;
 
     BOOL _needsStreamRebuild;
     BOOL _rebuildRetryScheduled;
@@ -79,7 +78,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _sampleRate = beat::kDefaultSampleRate;
         _playbackIntent = PlaybackIntentIdle;
         _stateQueue = dispatch_queue_create("com.runbeat.bridge.state", DISPATCH_QUEUE_SERIAL);
         [self initializeEngine];
@@ -89,29 +87,28 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 
 - (void)initializeEngine {
     [self _syncState:^() {
-        gEngine.SetSampleRate(self->_sampleRate);
+        gEngine.SetSampleRate(beat::kDefaultSampleRate);
         gEngine.SetTickVolume(beat::kDefaultTickGain);
         gEngine.SetChimeVolume(beat::kDefaultChimeGain);
         gEngine.SetOutputGain(beat::kDefaultOutputGain);
         gEngine.SetAccentMode(0);
 
-        [self _regenerateFallbackTicksAtSampleRate:self->_sampleRate];
+        // 默认木鱼样本：资产加载失败时兜底；客户端固定 48k，硬件采样率差异由 RemoteIO 转换。
+        gTickHiSamples = WavGenerator::MakeWoodTick(beat::kDefaultSampleRate, true);
+        gTickLoSamples = WavGenerator::MakeWoodTick(beat::kDefaultSampleRate, false);
+        gEngine.LoadSoundPack(gTickHiSamples.data(), gTickHiSamples.size(),
+                              gTickLoSamples.data(), gTickLoSamples.size());
 
         // 创建 AudioUnit 驱动（只 Open，等待 Start 才启动音频）
         self->_driver = [[AudioUnitDriver alloc] init];
 
-        // 同步驱动实际采样率（与路由变化路径对称），避免首次路由变化前
-        // 引擎时钟停在假设的 48000 上；同时按实际率重制样本。
-        if (self->_driver.ready && self->_driver.sampleRate > 0) {
-            [self setSampleRateInternal:self->_driver.sampleRate];
-        }
-
-        ::beat::log::Get(kBridgeLogTag)->info("initialized (sampleRate={})", self->_sampleRate);
+        ::beat::log::Get(kBridgeLogTag)->info("initialized (sampleRate={})", beat::kDefaultSampleRate);
     }];
 }
 
 - (BOOL)startWithBpm:(double)bpm {
     BOOL ok = [self _syncStateReturning:^BOOL() {
+        if (self->_interrupted) return NO;
         self->_playbackIntent = PlaybackIntentRunning;
         gEngine.Start(bpm);
 
@@ -133,6 +130,7 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 - (void)stop {
     [self _syncState:^() {
         self->_playbackIntent = PlaybackIntentIdle;
+        self->_interrupted = NO;
         gEngine.Stop();
         [self->_driver stop];
         self->_isRunning = NO;
@@ -145,6 +143,7 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 - (void)pause {
     [self _syncState:^() {
         self->_playbackIntent = PlaybackIntentPaused;
+        self->_interrupted = NO;
         gEngine.Pause();
         [self->_driver stop];
         self->_isPaused = YES;
@@ -155,6 +154,7 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 
 - (BOOL)resume {
     BOOL ok = [self _syncStateReturning:^BOOL() {
+        if (self->_interrupted) return NO;
         self->_playbackIntent = PlaybackIntentRunning;
         gEngine.Resume();
         return [self _attemptStreamRestartLockedWithNotify:NO];
@@ -163,35 +163,44 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     return ok;
 }
 
-// 中断兜底路径：由 AppDelegate 的 interruptionBegan 分支调用 —— 通话中断直接走此路；
-// 非通话中断则先尝试 setActive(true) 重新并入混音，失败时才走此路（我们的会话是
-// .playback + .mixWithOthers，通常可继续留在混音中，不停流）。
-// 此处停流后等待 handleAudioInterruptionEndedShouldResume 恢复。
+// 系统中断开始：所有非 Idle 状态（含 Paused 与失败重试中的 Running）都挂起并停流，
+// 保留原播放意图等待 ended；仅 Running 意图需要公开为暂停并通知。
 - (void)handleAudioInterruptionBegan {
     [self _syncState:^() {
-        if (self->_isRunning && !self->_isPaused) {
-            [self->_driver stop];
-            [self _cancelStreamRebuildRetryLocked];
+        if (self->_playbackIntent == PlaybackIntentIdle) return;
+        self->_interrupted = YES;
+        [self->_driver stop];
+        [self _cancelStreamRebuildRetryLocked];
+        if (self->_playbackIntent == PlaybackIntentRunning) {
+            gEngine.Pause();
+            self->_isRunning = YES;
+            self->_isPaused = YES;
+            [self _postStateChangedNotificationAsync];
         }
     }];
 }
 
 - (void)handleAudioInterruptionEndedShouldResume:(BOOL)shouldResume {
     [self _syncState:^() {
-        if (!self->_isRunning || self->_isPaused) return;
+        self->_interrupted = NO;
         if (!shouldResume) {
-            self->_playbackIntent = PlaybackIntentPaused;
-            gEngine.Pause();
-            [self->_driver stop];
-            self->_isPaused = YES;
-            [self _cancelStreamRebuildRetryLocked];
-            // 此转态源于系统事件，Swift 无法从调用返回值得知 → 显式通知。
-            [[NSNotificationCenter defaultCenter]
-                    postNotificationName:RunBeatAudioInterruptionRequiresPauseNotification
-                                  object:self];
+            if (self->_playbackIntent == PlaybackIntentRunning) {
+                self->_playbackIntent = PlaybackIntentPaused;
+                gEngine.Pause();
+                [self->_driver stop];
+                [self _cancelStreamRebuildRetryLocked];
+                if (self->_isRunning) {
+                    self->_isPaused = YES;
+                }
+                [self _postStateChangedNotificationAsync];
+                [self _postRequiresPauseNotificationAsync];
+            }
             return;
         }
-        [self _attemptStreamRestartLockedWithNotify:NO];
+        if (self->_playbackIntent != PlaybackIntentRunning) return;
+        if ([self _attemptStreamRestartLockedWithNotify:NO]) {
+            [self _postStateChangedNotificationAsync];
+        }
     }];
 }
 
@@ -212,23 +221,21 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 
 /// 确保 driver 可用并按 _playbackIntent 启动。复用健康 driver，仅在缺失/!ready
 /// 时重建；start 失败的 driver 一并丢弃让退避重试重建。返回 NO 时登记
-/// _needsStreamRebuild 并安排重试。
-/// notify：start/resume 及中断恢复直接调用传 NO（Swift 依返回值/已有状态协调）；
-/// 内部路径（路由变化、重试）传 YES，投递 StateChanged 通知 —— 这些转态 Swift 无法
-/// 由返回值得知。仅在 isRunning/isPaused 真变化时通知。
+/// _needsStreamRebuild 并安排重试。中断挂起期间不启动 driver。
+/// notify：内部路径（路由变化、重试）传 YES，投递 StateChanged 通知；
+/// 仅在 isRunning/isPaused 真变化时通知。
 - (BOOL)_attemptStreamRestartLockedWithNotify:(BOOL)notify {
+    if (self->_interrupted) {
+        [self->_driver stop];
+        return NO;
+    }
+
     const BOOL oldRunning = self->_isRunning;
     const BOOL oldPaused = self->_isPaused;
 
     if (self->_driver == nil || !self->_driver.ready) {
         self->_driver = nil;
         self->_driver = [[AudioUnitDriver alloc] init];
-    }
-
-    // driver 的 sampleRate 每次取实时值：路由切换可改变硬件实际率，复用的
-    // driver 也必须重新协商，并按新率重采样/重生成已载样本。
-    if (self->_driver.ready && self->_driver.sampleRate > 0) {
-        [self setSampleRateInternal:self->_driver.sampleRate];
     }
 
     if (!self->_driver.ready) {
@@ -262,9 +269,7 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
         if (notify && (!oldRunning || oldPaused)) {
             // 内部转态（如静默恢复重试成功）：Swift 侧的 isRunning/isPaused
             // 需要被拉齐，否则 UI 会停在 stopped/paused 而音频已在播放。
-            [[NSNotificationCenter defaultCenter]
-                    postNotificationName:RunBeatAudioStateChangedNotification
-                                  object:self];
+            [self _postStateChangedNotificationAsync];
         }
     }
     return YES;
@@ -273,6 +278,7 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 - (void)_scheduleStreamRebuildRetryLocked {
     if (!self->_needsStreamRebuild
         || self->_playbackIntent != PlaybackIntentRunning
+        || self->_interrupted
         || self->_rebuildRetryScheduled
     ) {
         return;
@@ -288,7 +294,9 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
                    self->_stateQueue, ^{
         if (retryGeneration != self->_rebuildRetryGeneration) return;
         self->_rebuildRetryScheduled = NO;
-        if (self->_needsStreamRebuild && self->_playbackIntent == PlaybackIntentRunning) {
+        if (self->_needsStreamRebuild
+            && self->_playbackIntent == PlaybackIntentRunning
+            && !self->_interrupted) {
             [self _attemptStreamRestartLockedWithNotify:YES];
         }
     });
@@ -299,6 +307,23 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     self->_rebuildRetryScheduled = NO;
     self->_rebuildRetryAttempts = 0;
     self->_needsStreamRebuild = NO;
+}
+
+// 通知异步投递到主队列，避免观察者重读 bridge 状态时重入 _stateQueue。
+- (void)_postStateChangedNotificationAsync {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter]
+                postNotificationName:RunBeatAudioStateChangedNotification
+                              object:self];
+    });
+}
+
+- (void)_postRequiresPauseNotificationAsync {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter]
+                postNotificationName:RunBeatAudioInterruptionRequiresPauseNotification
+                              object:self];
+    });
 }
 
 // dispatch_assert_queue_not：若未来某路径在 _stateQueue 上重入 dispatch_sync
@@ -358,9 +383,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
                               loSamples.data(), loSamples.size());
         gTickHiSamples = hiSamples;
         gTickLoSamples = loSamples;
-        // hi 成功后才整体提交；lo 失败复用 hi，样本仍全部来自资产。
-        gUseAssetSamples = YES;
-        gSamplesLoadedSampleRate = self->_sampleRate;
         return YES;
     }];
     return ok;
@@ -373,8 +395,6 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
         if (loaded && !samples.empty()) {
             gEngine.LoadChimeSamples(samples.data(), samples.size());
             gChimeSamples = samples;
-            gHaveChimeSamples = true;
-            gSamplesLoadedSampleRate = self->_sampleRate;
         }
         return loaded;
     }];
@@ -392,14 +412,14 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
     BOOL ok = loader.Load(
         static_cast<const uint8_t *>(data.bytes),
         data.length,
-        _sampleRate
+        beat::kDefaultSampleRate
     );
 
     if (ok) {
         *outSamples = loader.GetSamples();
         ::beat::log::Get(kBridgeLogTag)->info("loaded WAV: {} ({} samples, {} Hz)",
                                               url.lastPathComponent.UTF8String,
-                                              outSamples->size(), _sampleRate);
+                                              outSamples->size(), beat::kDefaultSampleRate);
     }
     return ok;
 }
@@ -414,43 +434,10 @@ typedef NS_ENUM(NSUInteger, PlaybackIntent) {
 - (BOOL)isPaused  {
     return [self _syncStateReturning:^BOOL() { return _isPaused; }];
 }
-
-// 须在 _stateQueue 上调用
-- (void)setSampleRateInternal:(int)sr {
-    if (sr == self->_sampleRate) return;
-    self->_sampleRate = sr;
-    gEngine.SetSampleRate(sr);
-    if (gSamplesLoadedSampleRate > 0 && gSamplesLoadedSampleRate != sr) {
-        [self _reloadSamplesAtSampleRate:sr];
-    }
-}
-
-- (void)_reloadSamplesAtSampleRate:(int)sampleRate {
-    if (gUseAssetSamples) {
-        gTickHiSamples = WavLoader::Resample(gTickHiSamples, gSamplesLoadedSampleRate, sampleRate);
-        gTickLoSamples = WavLoader::Resample(gTickLoSamples, gSamplesLoadedSampleRate, sampleRate);
-        gEngine.LoadSoundPack(gTickHiSamples.data(), gTickHiSamples.size(),
-                              gTickLoSamples.data(), gTickLoSamples.size());
-        if (gHaveChimeSamples) {
-            gChimeSamples = WavLoader::Resample(gChimeSamples, gSamplesLoadedSampleRate, sampleRate);
-            gEngine.LoadChimeSamples(gChimeSamples.data(), gChimeSamples.size());
-        }
-        ::beat::log::Get(kBridgeLogTag)->info("resampled WAV samples {} → {} Hz",
-                                              gSamplesLoadedSampleRate, sampleRate);
-    } else {
-        [self _regenerateFallbackTicksAtSampleRate:sampleRate];
-        ::beat::log::Get(kBridgeLogTag)->info("fallback ticks regenerated at {} Hz", sampleRate);
-    }
-    gSamplesLoadedSampleRate = sampleRate;
-}
-
-- (void)_regenerateFallbackTicksAtSampleRate:(int)sampleRate {
-    gTickHiSamples = WavGenerator::MakeWoodTick(sampleRate, true);
-    gTickLoSamples = WavGenerator::MakeWoodTick(sampleRate, false);
-    gEngine.LoadSoundPack(gTickHiSamples.data(), gTickHiSamples.size(),
-                          gTickLoSamples.data(), gTickLoSamples.size());
-    gUseAssetSamples = false;
-    gSamplesLoadedSampleRate = sampleRate;
+- (BOOL)wantsPlayback {
+    return [self _syncStateReturning:^BOOL() {
+        return self->_playbackIntent == PlaybackIntentRunning;
+    }];
 }
 
 @end
@@ -476,7 +463,6 @@ static OSStatus RenderCallback(
 
 @implementation AudioUnitDriver {
     AudioUnit _audioUnit;
-    int _sampleRate;
     BOOL _ready;
 }
 
@@ -485,35 +471,17 @@ static OSStatus RenderCallback(
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _sampleRate = beat::kDefaultSampleRate;
         _ready = [self _createAudioUnit];
-        if (!_ready) _sampleRate = 0;
     }
     return self;
 }
 
-// 回调实际帧率由客户端渲染格式（Input scope，固定 48k）决定，硬件率差异由 RemoteIO 内建转换处理；
-// bridge 在重建/复用后拉取该值再同步引擎。
-- (int)sampleRate {
-    if (_ready && _audioUnit) {
-        AudioStreamBasicDescription asbd;
-        UInt32 size = sizeof(asbd);
-        memset(&asbd, 0, sizeof(asbd));
-        if (AudioUnitGetProperty(_audioUnit,
-                                 kAudioUnitProperty_StreamFormat,
-                                 kAudioUnitScope_Input,
-                                 kOutputBus,
-                                 &asbd,
-                                 &size) == noErr && asbd.mSampleRate > 0) {
-            _sampleRate = (int)asbd.mSampleRate;
-        }
-    }
-    return _sampleRate;
-}
-
 - (BOOL)isReady { return _ready; }
 
+// 客户端固定 48k，硬件采样率差异由 RemoteIO 转换。
 - (BOOL)_createAudioUnit {
+    _audioUnit = NULL;
+
     AudioComponentDescription desc;
     desc.componentType          = kAudioUnitType_Output;
     desc.componentSubType       = kAudioUnitSubType_RemoteIO;
@@ -530,10 +498,10 @@ static OSStatus RenderCallback(
     OSStatus status = AudioComponentInstanceNew(comp, &_audioUnit);
     if (status != noErr) {
         ::beat::log::Get(kAudioUnitLogTag)->error("AudioComponentInstanceNew failed: {}", (int)status);
+        _audioUnit = NULL;
         return NO;
     }
 
-    // asbd 为请求值；实际采样率须由 sampleRate getter 回读
     AudioStreamBasicDescription asbd;
     memset(&asbd, 0, sizeof(asbd));
     asbd.mSampleRate       = beat::kDefaultSampleRate;
@@ -555,6 +523,8 @@ static OSStatus RenderCallback(
     );
     if (status != noErr) {
         ::beat::log::Get(kAudioUnitLogTag)->error("Set StreamFormat failed: {}", (int)status);
+        AudioComponentInstanceDispose(_audioUnit);
+        _audioUnit = NULL;
         return NO;
     }
 
@@ -572,12 +542,16 @@ static OSStatus RenderCallback(
     );
     if (status != noErr) {
         ::beat::log::Get(kAudioUnitLogTag)->error("SetRenderCallback failed: {}", (int)status);
+        AudioComponentInstanceDispose(_audioUnit);
+        _audioUnit = NULL;
         return NO;
     }
 
     status = AudioUnitInitialize(_audioUnit);
     if (status != noErr) {
         ::beat::log::Get(kAudioUnitLogTag)->error("AudioUnitInitialize failed: {}", (int)status);
+        AudioComponentInstanceDispose(_audioUnit);
+        _audioUnit = NULL;
         return NO;
     }
 
@@ -596,17 +570,19 @@ static OSStatus RenderCallback(
 }
 
 - (void)stop {
-    if (!_audioUnit) return;
+    if (!_ready || !_audioUnit) return;
     AudioOutputUnitStop(_audioUnit);
     ::beat::log::Get(kAudioUnitLogTag)->info("stopped");
 }
 
 - (void)dealloc {
     if (_audioUnit) {
-        AudioOutputUnitStop(_audioUnit);
-        AudioUnitUninitialize(_audioUnit);
+        if (_ready) {
+            AudioOutputUnitStop(_audioUnit);
+            AudioUnitUninitialize(_audioUnit);
+        }
         AudioComponentInstanceDispose(_audioUnit);
-        _audioUnit = nil;
+        _audioUnit = NULL;
     }
 }
 
@@ -629,7 +605,7 @@ static void WriteBridgeLog(spdlog::level::level_enum level, NSString* category, 
                                                    attributes:nil
                                                         error:nil];
     }
-    // AppState 可能先于本方法初始化，开关状态直接以此处的持久值为准
+    // 幂等：Log::Init 内部只初始化一次；开关状态以此处的持久值为准
     NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
     const bool fileEnabled = [defaults objectForKey:@"log_to_file"] == nil
             ? true : [defaults boolForKey:@"log_to_file"];

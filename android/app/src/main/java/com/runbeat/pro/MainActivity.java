@@ -102,6 +102,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String TAG_UI = "RunBeat-UI";
     private static final double MIN_BPM = 120.0;
     private static final double MAX_BPM = 220.0;
+    private static final long AUTO_LOCK_DELAY_MS = 60_000L;
     private static final int BPM_STEPS_PER_UNIT = 10;
     private static final float VALUE_TEXT_SIZE_LARGE_SP = 62f;
     private static final float VALUE_TEXT_SIZE_SMALL_SP = 40f;
@@ -115,7 +116,6 @@ public class MainActivity extends AppCompatActivity {
     private int gainLevel = 1;
     private int tickVolumePercent = 80;
     private int accentColorIndex = 0;
-    private boolean soundAssetsLoaded;
     /** onCreate 恢复持久化状态期间抑制「用户操作」日志。 */
     private boolean restoringUi = true;
     /** 长按起点 BPM，仅用于变化时补记一条日志。 */
@@ -163,12 +163,7 @@ public class MainActivity extends AppCompatActivity {
         MetronomeService.syncElapsedClock(this, false, false);
     }
 
-    private void freezeElapsedClock() {
-        MetronomeService.syncElapsedClock(this, isRunning, isPaused);
-        refreshElapsedSeconds();
-    }
-
-    private void startElapsedClock() {
+    private void syncElapsedClock() {
         MetronomeService.syncElapsedClock(this, isRunning, isPaused);
         refreshElapsedSeconds();
     }
@@ -185,6 +180,7 @@ public class MainActivity extends AppCompatActivity {
 
     private final Handler autoLockHandler = new Handler(Looper.getMainLooper());
     private Runnable autoLockRunnable = null;
+    private long autoLockDeadlineElapsed = 0L;
 
     // 通话监听归 MetronomeService；Activity 只申请权限并同步状态
     private ActivityResultLauncher<String> phonePermissionLauncher;
@@ -219,6 +215,7 @@ public class MainActivity extends AppCompatActivity {
                 new ActivityResultContracts.RequestPermission(),
                 granted -> {
                     Logx.i(TAG_UI, "permission phone=" + granted);
+                    phonePermissionRequested = false;
                     if (granted) MetronomeService.onPhonePermissionGranted();
                 });
 
@@ -226,27 +223,29 @@ public class MainActivity extends AppCompatActivity {
                 new ActivityResultContracts.RequestPermission(),
                 granted -> {
                     Logx.i(TAG_UI, "permission notification=" + granted);
+                    notificationPermissionRequested = false;
                     // 授权前已发出的通知会被系统丢弃且不补发，授权后必须重新 notify
                     if (granted && isRunning) updateServiceNotification();
+                    maybeRequestPhonePermission();
                 });
 
         AudioEngineRestorer.applyAudioSharingPreference(this);
         boolean engineReady = AudioEngine.initialize();
-        if (engineReady) {
-            soundAssetsLoaded = AudioEngineRestorer.loadDefaultSamples(this);
+        if (engineReady && !AudioEngineRestorer.isDefaultSamplesLoaded()) {
+            AudioEngineRestorer.loadDefaultSamples(this);
         }
 
-        // 优先级：SharedPreferences < savedInstanceState
+        // 优先级：SharedPreferences < savedInstanceState（仅非权威 UI 状态）
         bpm = prefsManager.getBpm();
         int savedVolume = prefsManager.getTickVolume();
         accentMode = prefsManager.getAccentMode();
 
         if (savedInstanceState != null) {
             bpm = savedInstanceState.getDouble("bpm", bpm);
-            isRunning = savedInstanceState.getBoolean("running", false);
-            isPaused = savedInstanceState.getBoolean("paused", false);
             isLocked = savedInstanceState.getBoolean("locked", false);
-        } else if (MetronomeService.hasPersistedPlayback(this)) {
+        }
+        // 播放态以 Service 持久化状态为准，避免过期 Bundle 触发重新起播
+        if (MetronomeService.hasPersistedPlayback(this)) {
             bpm = MetronomeService.getPersistedBpm(this);
             isRunning = true;
             isPaused = MetronomeService.wasPersistedPaused(this);
@@ -266,7 +265,14 @@ public class MainActivity extends AppCompatActivity {
 
         timbreIndex = prefsManager.getTimbre();
         if (timbreIndex >= 0 && timbreIndex < AudioEngineRestorer.SOUND_PACKS.length) {
-            loadTimbre(timbreIndex);
+            if (engineReady
+                    && AudioEngineRestorer.isDefaultSamplesLoaded()
+                    && AudioEngineRestorer.getLoadedTimbreIndex() == timbreIndex) {
+                String[] timbreNames = getResources().getStringArray(R.array.timbre_names);
+                tvTimbreName.setText(timbreNames[timbreIndex]);
+            } else {
+                loadTimbre(timbreIndex);
+            }
         }
 
         gainLevel = prefsManager.getGainLevel();
@@ -286,6 +292,8 @@ public class MainActivity extends AppCompatActivity {
                 resetElapsedClock();
                 timerHandler.removeCallbacks(timerRunnable);
                 cancelAutoLock();
+                MetronomeService.finishCadenceSessionNow();
+                lastCadenceSpm = 0.0;
                 MetronomeService.stopExplicitly(this);
                 updateUI();
                 Logx.w(TAG_UI, "restore failed: audio unavailable");
@@ -299,7 +307,21 @@ public class MainActivity extends AppCompatActivity {
             }
             updateUI();
             updateServiceNotification();
-            if (isRunning && !isPaused && !isLocked) scheduleAutoLock();
+            if (isRunning && !isPaused && !isLocked) {
+                long savedDeadline = savedInstanceState != null
+                        ? savedInstanceState.getLong("auto_lock_deadline_elapsed", 0L)
+                        : 0L;
+                if (savedDeadline > 0L) {
+                    long remainingMs = savedDeadline - SystemClock.elapsedRealtime();
+                    if (remainingMs <= 0L) {
+                        autoLockNow();
+                    } else {
+                        scheduleAutoLock(Math.min(remainingMs, AUTO_LOCK_DELAY_MS));
+                    }
+                } else {
+                    scheduleAutoLock();
+                }
+            }
         }
 
         if (savedInstanceState == null) checkBatteryOptimization();
@@ -309,13 +331,9 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        final long elapsedMs = currentElapsedMs();
         outState.putDouble("bpm", bpm);
-        outState.putInt("elapsed", (int) (elapsedMs / 1000L));
-        outState.putLong("elapsed_ms", elapsedMs);
-        outState.putBoolean("running", isRunning);
-        outState.putBoolean("paused", isPaused);
         outState.putBoolean("locked", isLocked);
+        outState.putLong("auto_lock_deadline_elapsed", autoLockDeadlineElapsed);
     }
 
     @Override
@@ -324,6 +342,11 @@ public class MainActivity extends AppCompatActivity {
         // 后台期间可能被来电暂停/恢复，回前台先对齐状态
         MetronomeService.addPlaybackStateListener(serviceStateListener);
         syncFromPersistedState();
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE)
+                == PackageManager.PERMISSION_GRANTED) {
+            MetronomeService.onPhonePermissionGranted();
+        }
+        if (isRunning) updateServiceNotification();
     }
 
     @Override
@@ -349,6 +372,7 @@ public class MainActivity extends AppCompatActivity {
         if (!isChangingConfigurations() && !isRunning) {
             MetronomeService.stopExplicitly(this);
             AudioEngine.destroy();
+            AudioEngineRestorer.resetSampleCache();
         }
         super.onDestroy();
     }
@@ -504,7 +528,7 @@ public class MainActivity extends AppCompatActivity {
         btnStats.setOnClickListener(v -> {
             Logx.i(TAG_UI, "stats");
             if (statsDialog != null) statsDialog.dismiss();
-            statsDialog = CadenceStatsDialog.show(this, ACCENT_COLORS[accentColorIndex], bpm);
+            statsDialog = CadenceStatsDialog.show(this, ACCENT_COLORS[accentColorIndex], bpm, isPaused);
         });
 
         btnRestart.setOnClickListener(v -> restartMetronome());
@@ -579,17 +603,30 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void ensureAudioSamplesLoaded() {
-        if (soundAssetsLoaded) return;
-        soundAssetsLoaded = AudioEngineRestorer.loadDefaultSamples(this);
-        AudioEngineRestorer.loadSoundPack(this, timbreIndex);
+        if (!AudioEngineRestorer.isDefaultSamplesLoaded()) {
+            AudioEngineRestorer.loadDefaultSamples(this);
+        }
+        if (AudioEngineRestorer.getLoadedTimbreIndex() != timbreIndex) {
+            AudioEngineRestorer.loadSoundPack(this, timbreIndex);
+        }
     }
 
     private boolean restoreAudioEngine(double targetBpm, boolean paused) {
-        // 引擎可能已被 stopPlayback/nativeDestroy 释放：样本缓存随之失效，需重新载入。
-        if (!AudioEngine.isInitialized()) soundAssetsLoaded = false;
         AudioEngineRestorer.applyAudioSharingPreference(this);
+        // 引擎可能已被 stopPlayback/nativeDestroy 释放：先重建并载入样本，再启动/恢复。
+        if (!AudioEngine.isInitialized()) {
+            if (!AudioEngine.initialize()) {
+                AudioEngineRestorer.resetSampleCache();
+                return false;
+            }
+            ensureAudioSamplesLoaded();
+        } else if (AudioEngine.nativeGetState() == AudioEngine.STATE_IDLE) {
+            ensureAudioSamplesLoaded();
+        }
         boolean restored = AudioEngineRestorer.restorePlaybackState(targetBpm, paused);
-        if (restored) ensureAudioSamplesLoaded();
+        if (!restored) {
+            AudioEngineRestorer.resetSampleCache();
+        }
         return restored;
     }
 
@@ -628,19 +665,33 @@ public class MainActivity extends AppCompatActivity {
 
 
     private void scheduleAutoLock() {
+        scheduleAutoLock(AUTO_LOCK_DELAY_MS);
+    }
+
+    private void scheduleAutoLock(long delayMs) {
         cancelAutoLock();
-        autoLockRunnable = () -> {
-            if (isRunning && !isPaused && !isLocked) {
-                isLocked = true;
-                updateLockState();
-                Logx.i(TAG_UI, "auto-lock");
-                Toast.makeText(MainActivity.this, getString(R.string.msg_auto_locked), Toast.LENGTH_SHORT).show();
-            }
-        };
-        autoLockHandler.postDelayed(autoLockRunnable, 60_000);
+        if (delayMs <= 0L) {
+            autoLockNow();
+            return;
+        }
+        autoLockDeadlineElapsed = SystemClock.elapsedRealtime() + delayMs;
+        autoLockRunnable = this::autoLockNow;
+        autoLockHandler.postDelayed(autoLockRunnable, delayMs);
+    }
+
+    private void autoLockNow() {
+        autoLockDeadlineElapsed = 0L;
+        autoLockRunnable = null;
+        if (isRunning && !isPaused && !isLocked) {
+            isLocked = true;
+            updateLockState();
+            Logx.i(TAG_UI, "auto-lock");
+            Toast.makeText(MainActivity.this, getString(R.string.msg_auto_locked), Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void cancelAutoLock() {
+        autoLockDeadlineElapsed = 0L;
         if (autoLockRunnable != null) {
             autoLockHandler.removeCallbacks(autoLockRunnable);
             autoLockRunnable = null;
@@ -838,7 +889,6 @@ public class MainActivity extends AppCompatActivity {
         if (!isRunning || isPaused) {
             boolean starting = !isRunning;
             String action = starting ? "start" : "resume";
-            maybeRequestNotificationPermission();
             if (!restoreAudioEngine(bpm, false)) {
                 Logx.w(TAG_UI, action + " failed: audio unavailable");
                 Toast.makeText(this, R.string.msg_audio_unavailable, Toast.LENGTH_LONG).show();
@@ -850,17 +900,17 @@ public class MainActivity extends AppCompatActivity {
                 resetElapsedClock();
             }
             isPaused = false;
-            startElapsedClock();
+            syncElapsedClock();
             if (starting) resetCadenceStats();
             timerHandler.removeCallbacks(timerRunnable);
             timerHandler.postDelayed(timerRunnable, 1000);
             scheduleAutoLock();
-            maybeRequestPhonePermission();
+            maybeRequestNotificationPermission();
         } else {
             Logx.i(TAG_UI, "pause");
             MetronomeService.stopCadenceSamplingNow();
             isPaused = true;
-            freezeElapsedClock();
+            syncElapsedClock();
             AudioEngine.nativePause();
             timerHandler.removeCallbacks(timerRunnable);
             cancelAutoLock();
@@ -878,7 +928,7 @@ public class MainActivity extends AppCompatActivity {
         AudioEngine.nativeStop();
         // 释放流，避免以 OPEN 状态长期占用 EXCLUSIVE 通路
         AudioEngine.destroy();
-        soundAssetsLoaded = false;
+        AudioEngineRestorer.resetSampleCache();
         isRunning = false;
         isPaused = false;
         resetElapsedClock();
@@ -925,7 +975,7 @@ public class MainActivity extends AppCompatActivity {
         resetElapsedClock();
         isRunning = true;
         isPaused = false;
-        startElapsedClock();
+        syncElapsedClock();
         timerHandler.removeCallbacks(timerRunnable);
         timerHandler.postDelayed(timerRunnable, 1000);
         updateUI();
@@ -953,19 +1003,29 @@ public class MainActivity extends AppCompatActivity {
         }
         if (phonePermissionRequested) return;
         phonePermissionRequested = true;
-        phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE);
+        try {
+            phonePermissionLauncher.launch(Manifest.permission.READ_PHONE_STATE);
+        } catch (RuntimeException e) {
+            phonePermissionRequested = false;
+        }
     }
 
     /** Android 13+ 通知需 POST_NOTIFICATIONS，否则被抑制且无法回到 App。 */
     private void maybeRequestNotificationPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                == PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED) {
+            maybeRequestPhonePermission();
             return;
         }
         if (notificationPermissionRequested) return;
         notificationPermissionRequested = true;
-        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+        try {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+        } catch (RuntimeException e) {
+            notificationPermissionRequested = false;
+            maybeRequestPhonePermission();
+        }
     }
 
     private void syncFromPersistedState() {
@@ -981,6 +1041,10 @@ public class MainActivity extends AppCompatActivity {
         if (running == isRunning && paused == isPaused) {
             updateTimerDisplay();
             return;
+        }
+        if (statsDialog != null) {
+            statsDialog.dismiss();
+            statsDialog = null;
         }
         isRunning = running;
         isPaused = paused;

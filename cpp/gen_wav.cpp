@@ -1,4 +1,4 @@
-/** WAV 资源生成器 — 输出到 android/app/src/main/assets/sounds/default/。
+/** WAV 资源生成器 — tick 输出到 android/app/src/main/assets/sounds/default/，chime 输出到 android/app/src/main/assets/。
  *  编译运行：cd cpp && g++ -std=c++17 -O2 -I. -o gen_wav gen_wav.cpp && ./gen_wav */
 
 #include "core/Constants.hpp"
@@ -94,7 +94,7 @@ int main() {
     std::string outDir = "../android/app/src/main/assets/sounds/default";
     const bool wroteHi = writeFile(outDir + "/tick_hi.wav", wavHi);
     const bool wroteLo = writeFile(outDir + "/tick_lo.wav", wavLo);
-    const bool wroteChime = writeFile(outDir + "/chime.wav", wavChime);
+    const bool wroteChime = writeFile("../android/app/src/main/assets/chime.wav", wavChime);
 
     if (!wroteHi || !wroteLo || !wroteChime) return 1;
 
