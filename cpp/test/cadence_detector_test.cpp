@@ -1096,6 +1096,55 @@ void TestQualificationResetOnInterruptions() {
     }
 }
 
+void TestTrackedSteps() {
+    Runner runner;
+    Signal signal;
+    signal.spmStart = 180.0;
+    runner.Start(180.0);
+    runner.Feed(4.8, signal);
+    const auto beforeQualify = runner.detector.GetSnapshot();
+
+    runner.Feed(7.2, signal);
+    const auto steady = runner.detector.GetSnapshot();
+    const double expected = steady.avgSpm * steady.activeSec / 60.0;
+    char detail[280];
+    std::snprintf(detail, sizeof(detail),
+                  "prequalSteps=%lld prequalTracked=%lld steps=%lld tracked=%lld expected=%.2f avg=%.1f active=%.2f",
+                  beforeQualify.steps, beforeQualify.trackedSteps, steady.steps, steady.trackedSteps,
+                  expected, steady.avgSpm, steady.activeSec);
+    Check("tracked steps exclude qualification",
+          beforeQualify.steps > 0 && beforeQualify.trackedSteps == 0, detail);
+    Check("tracked steps consistent with avg active",
+          steady.tracking && steady.trackedSteps < steady.steps &&
+                  std::abs(static_cast<double>(steady.trackedSteps) - expected) <= 2.0,
+          detail);
+
+    Signal idle;
+    idle.impactAmp = 0.0;
+    idle.swingAmp = 0.3;
+    idle.noiseAmp = 0.08;
+    runner.Feed(3.0, idle);
+    const auto lost = runner.detector.GetSnapshot();
+    runner.Feed(8.0, signal);
+    const auto resumed = runner.detector.GetSnapshot();
+    char resumeDetail[240];
+    std::snprintf(resumeDetail, sizeof(resumeDetail),
+                  "lost=%d tracked=%lld resumed=%d tracked=%lld steps=%lld",
+                  lost.tracking ? 1 : 0, lost.trackedSteps, resumed.tracking ? 1 : 0,
+                  resumed.trackedSteps, resumed.steps);
+    Check("tracked steps persist across interruption",
+          !lost.tracking && lost.trackedSteps == steady.trackedSteps && resumed.tracking &&
+                  resumed.trackedSteps > steady.trackedSteps,
+          resumeDetail);
+
+    runner.detector.Reset();
+    const auto reset = runner.detector.GetSnapshot();
+    char resetDetail[160];
+    std::snprintf(resetDetail, sizeof(resetDetail), "steps=%lld tracked=%lld", reset.steps,
+                  reset.trackedSteps);
+    Check("reset clears tracked steps", reset.steps == 0 && reset.trackedSteps == 0, resetDetail);
+}
+
 void TestIntervalBoundary() {
     const double minInterval = 0.22;
     Check("interval boundary rejects below",
@@ -1186,6 +1235,7 @@ int main() {
     TestOutlierStreak();
     TestHighCadenceIntervalJitter();
     TestQualificationResetOnInterruptions();
+    TestTrackedSteps();
     TestIntervalBoundary();
     TestShortTriggerKeepsOutlierCount();
 

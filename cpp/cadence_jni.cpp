@@ -9,8 +9,8 @@ namespace {
 
 cadence::CadenceDetector gDetector;
 // snapshotRaw 字段：0 cadence, 1 avg, 2 max, 3 accuracy, 4 activeSec,
-// 5 steps, 6 target, 7 tracking, 8 envelope, 9 accuracyValid
-constexpr int kSnapshotFields = 10;
+// 5 steps, 6 target, 7 tracking, 8 envelope, 9 accuracyValid, 10 trackedSteps
+constexpr int kSnapshotFields = 11;
 
 }
 
@@ -49,6 +49,7 @@ JNIEXPORT jdoubleArray JNICALL Java_com_runbeat_audio_CadenceNative_snapshotRaw(
             snapshot.tracking ? 1.0 : 0.0,
             snapshot.envelope,
             snapshot.accuracyValid ? 1.0 : 0.0,
+            static_cast<jdouble>(snapshot.trackedSteps),
     };
     jdoubleArray out = env->NewDoubleArray(kSnapshotFields);
     if (out != nullptr) {

@@ -5,7 +5,7 @@ import java.util.Arrays;
 /** JNI 桥接 — native 实现在 cpp/cadence_jni.cpp；库未加载时公开方法安全降级（no-op/全 0/false），不抛异常。 */
 public final class CadenceNative {
 
-    public static final int SNAPSHOT_FIELDS = 10;
+    public static final int SNAPSHOT_FIELDS = 11;
 
     public static final int CADENCE = 0;
     public static final int AVG = 1;
@@ -17,6 +17,7 @@ public final class CadenceNative {
     public static final int TRACKING = 7;
     public static final int ENVELOPE = 8;
     public static final int ACCURACY_VALID = 9;
+    public static final int TRACKED_STEPS = 10;
 
     private CadenceNative() {}
 

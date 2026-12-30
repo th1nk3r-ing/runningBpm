@@ -17,6 +17,7 @@ struct Snapshot {
     double activeSec = 0.0;
     double targetSpm = 180.0;
     long long steps = 0;
+    long long trackedSteps = 0;
     bool tracking = false;
     double envelope = 0.0;      // 仅供真机标定日志
     bool accuracyValid = false; // accuracySec_ >= 0.5 且 accuracy 可显示
@@ -164,6 +165,7 @@ private:
         lastValidStepNs_ = 0;
         trackingStartNs_ = 0;
         steps_ = 0;
+        trackedSteps_ = 0;
         validIntervalCount_ = 0;
         qualifySec_ = 0.0;
         qualifyIntervalCount_ = 0;
@@ -372,6 +374,7 @@ private:
             }
         }
         consecutiveOutliers_ = 0;
+        if (tracking_) ++trackedSteps_;
 
         if (validIntervalCount_ == kMedianWindow) {
             for (int i = 1; i < kMedianWindow; ++i) intervals_[i - 1] = intervals_[i];
@@ -451,6 +454,7 @@ private:
         published_.activeSec = activeSec_;
         published_.targetSpm = targetSpm_;
         published_.steps = steps_;
+        published_.trackedSteps = trackedSteps_;
         published_.tracking = tracking_;
         published_.envelope = rawEnvelope_;
     }
@@ -473,6 +477,7 @@ private:
     std::int64_t lastValidStepNs_ = 0;
     std::int64_t trackingStartNs_ = 0;
     long long steps_ = 0;
+    long long trackedSteps_ = 0;
 
     std::array<double, kMedianWindow> intervals_{};
     int validIntervalCount_ = 0;

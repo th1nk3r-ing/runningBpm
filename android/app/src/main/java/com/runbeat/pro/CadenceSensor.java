@@ -179,10 +179,11 @@ final class CadenceSensor implements SensorEventListener {
         lastLogNs = ts;
         if (s == null) s = CadenceNative.snapshot();
         Logx.d(TAG, String.format(Locale.US,
-                "cadence=%.1f avg=%.1f max=%.1f acc=%.2f steps=%d env=%.2f tracking=%d requestedHz=%.0f actualHz=%.0f",
+                "cadence=%.1f avg=%.1f max=%.1f acc=%.2f steps=%d env=%.2f tracking=%d requestedHz=%.0f actualHz=%.0f trackedSteps=%d",
                 s[CadenceNative.CADENCE], s[CadenceNative.AVG], s[CadenceNative.MAX],
                 s[CadenceNative.ACCURACY], (long) s[CadenceNative.STEPS], s[CadenceNative.ENVELOPE],
-                tracking ? 1 : 0, REQUESTED_HZ, actualHz));
+                tracking ? 1 : 0, REQUESTED_HZ, actualHz,
+                (long) s[CadenceNative.TRACKED_STEPS]));
     }
 
     static void finishSession() {
