@@ -177,6 +177,14 @@ public class MetronomeService extends Service {
         if (s != null && s.cadenceSensor != null) s.cadenceSensor.stop();
     }
 
+    /** 运行中切换原始加速度采集（主线程调用）。 */
+    public static void setCadenceRawCaptureEnabled(boolean enabled) {
+        MetronomeService s = instance;
+        if (s != null && s.cadenceSensor != null) {
+            s.cadenceSensor.setRawCaptureEnabled(enabled);
+        }
+    }
+
     /** 收尾步频会话：先停采样，再写小结并重置统计（主线程调用）。 */
     public static void finishCadenceSessionNow() {
         stopCadenceSamplingNow();
@@ -266,7 +274,7 @@ public class MetronomeService extends Service {
         pausedByCall = currentRunning && runtimePrefs.getBoolean(KEY_PAUSED_BY_CALL, false);
         if (currentRunning) resumeElapsedClockOnServiceCreate(this, currentPaused);
         preferences = new PreferencesManager(this);
-        cadenceSensor = new CadenceSensor(this);
+        cadenceSensor = new CadenceSensor(this, preferences);
         Logx.init(this, preferences.getLogToFile());
         // 新 Service 实例对应新的 CadenceSensor 校准基准；pause/resume 不会重建 Service。
         CadenceNative.setSampleRate(CadenceSensor.REQUESTED_HZ);

@@ -27,6 +27,8 @@ final class CadenceSensor implements SensorEventListener {
 
     private final SensorManager sensorManager;
     private final Sensor accelerometer;
+    private final PreferencesManager preferences;
+    private final CadenceRawRecorder rawRecorder;
 
     private final Object callbackLock = new Object();
 
@@ -34,6 +36,8 @@ final class CadenceSensor implements SensorEventListener {
     private Handler handler;
     private volatile boolean running;
     private boolean failed;
+    private volatile boolean rawCaptureEnabled;
+    private boolean rawCaptureAttempted;
 
     private long rateWindowStartNs;
     private int rateSamples;
@@ -44,11 +48,23 @@ final class CadenceSensor implements SensorEventListener {
     private boolean lastTracking;
     private long lastLogNs;
 
-    CadenceSensor(Context context) {
+    CadenceSensor(Context context, PreferencesManager preferences) {
+        this.preferences = preferences;
         sensorManager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
         accelerometer = sensorManager == null
                 ? null
                 : sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        rawRecorder = new CadenceRawRecorder();
+    }
+
+    void setRawCaptureEnabled(boolean enabled) {
+        rawCaptureEnabled = enabled;
+        if (!enabled) {
+            synchronized (callbackLock) {
+                rawCaptureAttempted = false;
+                rawRecorder.close();
+            }
+        }
     }
 
     boolean isSupported() {
@@ -67,6 +83,8 @@ final class CadenceSensor implements SensorEventListener {
         actualHz = 0.0;
         lastLogNs = 0;
         lastTracking = false;
+        rawCaptureEnabled = preferences.getLogToFile();
+        rawCaptureAttempted = false;
 
         thread = new HandlerThread("runbeat-cadence", Process.THREAD_PRIORITY_DISPLAY);
         thread.start();
@@ -89,6 +107,8 @@ final class CadenceSensor implements SensorEventListener {
         if (handler != null) handler.removeCallbacksAndMessages(null);
         // 等待已进入的回调完成后才返回，确保随后的 reset 不会被在途样本污染。
         synchronized (callbackLock) {
+            rawCaptureAttempted = false;
+            rawRecorder.close();
         }
         sensorManager.unregisterListener(this, accelerometer);
         if (thread != null) {
@@ -114,6 +134,16 @@ final class CadenceSensor implements SensorEventListener {
                     event.values[0], event.values[1], event.values[2], ts);
             trackSampleRate(ts);
             logSummary(ts, tracking);
+            if (rawCaptureEnabled) {
+                if (!rawCaptureAttempted) {
+                    rawCaptureAttempted = true;
+                    rawRecorder.open();
+                }
+                rawRecorder.write(ts, event.values[0], event.values[1], event.values[2]);
+            } else if (rawCaptureAttempted) {
+                rawCaptureAttempted = false;
+                rawRecorder.close();
+            }
         }
     }
 

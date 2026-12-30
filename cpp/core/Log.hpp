@@ -41,8 +41,8 @@ namespace beat::log {
 struct Config {
     std::string logDir;                            // 空 = 不写文件
     spdlog::level::level_enum level = spdlog::level::trace;
-    std::size_t fileBytes = std::size_t(4) << 20;  // 4 MiB
-    std::size_t fileCount = 2;
+    std::size_t fileBytes = std::size_t(50) << 20;  // 50 MiB
+    std::size_t fileCount = 1;                      // spdlog max_files（不含当前文件）
     bool fileEnabled = true;                       // 只控制写文件
 };
 
@@ -311,6 +311,7 @@ inline void SetFileEnabled(bool enabled) noexcept {
         if (!s.inited.load(std::memory_order_relaxed)) return;
         if (s.dir.empty()) return;
         if (!s.file) {
+            if (s.count == 1) std::remove((s.dir + "/runbeat.2.log").c_str());
             s.file = std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
                     s.dir + "/runbeat.log", s.bytes, s.count);
             // dist_sink 只转发原始消息，格式必须直接下发给文件 sink

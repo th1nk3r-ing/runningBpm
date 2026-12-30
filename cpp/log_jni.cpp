@@ -15,7 +15,7 @@ Java_com_runbeat_audio_Logx_nativeInitLoggingRaw(
             env->ReleaseStringUTFChars(logDir, chars);
         }
     }
-    beat::log::Init({dir, spdlog::level::trace, std::size_t(4) << 20, 2,
+    beat::log::Init({dir, spdlog::level::trace, std::size_t(50) << 20, 1,
                      fileEnabled == JNI_TRUE});
 }
 

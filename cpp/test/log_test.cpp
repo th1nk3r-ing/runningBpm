@@ -120,6 +120,25 @@ int main() {
            rotated ? "yes" : "no", capped ? "yes" : "no", newestKept ? "yes" : "no",
            oldestDropped ? "yes" : "no");
 
+    std::string twoDir;
+    if (!NewDir(twoDir)) return 1;
+    {
+        std::ofstream legacy(twoDir + "/runbeat.2.log");
+        legacy << "legacy";
+    }
+    beat::log::Init({twoDir, spdlog::level::trace, rotBytes, 1, true});
+    for (int i = 0; i < 2000; ++i) {
+        beat::log::Get("Rotate")->info("two-{:05d}-padding-padding-padding-padding", i);
+    }
+    beat::log::Shutdown();
+    const bool twoFiles = check("two files kept",
+                                FileExists(twoDir + "/runbeat.1.log") &&
+                                !FileExists(twoDir + "/runbeat.2.log"));
+    const bool twoCapped = check("two files capped",
+                                 FileSize(twoDir + "/runbeat.log") <= cap &&
+                                 FileSize(twoDir + "/runbeat.1.log") <= cap);
+    printf("two files: kept=%s capped=%s\n", twoFiles ? "yes" : "no", twoCapped ? "yes" : "no");
+
     std::string flushDir;
     if (!NewDir(flushDir)) return 1;
     beat::log::Init({flushDir, spdlog::level::trace, std::size_t(1) << 20, 3, true});

@@ -46,9 +46,12 @@ if(ANDROID)
         log
     )
 else()
+    find_package(Threads REQUIRED)
+    add_executable(cadence_replay tools/cadence_replay.cpp)
+    target_link_libraries(cadence_replay PRIVATE runbeat_core Threads::Threads)
+
     include(CTest)
     if(BUILD_TESTING)
-        find_package(Threads REQUIRED)
         if(RUNBEAT_TSAN)
             if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
                 message(FATAL_ERROR "RUNBEAT_TSAN requires Clang or GCC")

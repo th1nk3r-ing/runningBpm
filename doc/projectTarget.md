@@ -126,13 +126,14 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
   ├── cadence_jni.cpp            // 步频 JNI 桥接
   ├── log_jni.cpp                // Logx JNI 桥接
   ├── gen_wav.cpp                // WAV 资源离线生成工具
+  ├── tools/cadence_replay.cpp   // 解析 runbeat.log 中 cadence_raw 行的 host 回放工具
   ├── third_party/spdlog         // 日志库（v1.17.0，header-only）
   ├── core/                      // AudioEngine、CadenceDetector、Clock、Constants、Limiter、Log、SamplePlayer、WavLoader（.hpp，C++ Shared）
   └── test/                      // 8 个 C++ 测试（*.cpp）
 /android/app/src/main
   ├── java/com/runbeat/audio/    // AudioEngine.java、CadenceNative.java、Logx.java
   ├── java/com/runbeat/pro/      // MainActivity、MetronomeService、PreferencesManager、AudioEngineRestorer、
-  │                              // CadenceSensor、CallStateMonitor、CadenceDisplay、CadenceRingView、CadenceChartView、CadenceStatsDialog
+  │                              // CadenceSensor、CadenceRawRecorder、CallStateMonitor、CadenceDisplay、CadenceRingView、CadenceChartView、CadenceStatsDialog
   └── assets/
         ├── chime.wav            // 位于 assets 根目录
         ├── sounds/default/      // tick_hi.wav、tick_lo.wav
@@ -169,10 +170,10 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
 #### 11.2 级别与 tag
 
 * 级别：`trace/debug/info/warn/error/critical`，全局默认 `trace`，release 同样保留。门面入口：C++ 直连 `->trace/debug/info/warn/error/critical`；Android 为 `Logx.t/d/i/w/e`（`critical` 只有常量与 native 通道，无封装方法）；iOS 为 `logInfo/logWarn/logError`。
-* 级别口径：`error` 给「功能不可用」（Android 样本加载失败、流 / AudioUnit 创建失败）；`warn` 给「降级但仍可用」（iOS 样本加载失败保留原音色/强拍、流断开待重建、EXCLUSIVE 回落 SHARED、会话被重置、启动/恢复失败后可重试）；`info` 给状态迁移与周期性观测（`RunBeat-Stats`、`RunBeat-XRun`、步频跟踪边界与会话小结）；`trace` 给高频数值（每拍、`nativeSetBpm`）；`debug` 给 1 Hz 级的采样行（步频汇总）。
+* 级别口径：`error` 给「功能不可用」（Android 样本加载失败、流 / AudioUnit 创建失败）；`warn` 给「降级但仍可用」（iOS 样本加载失败保留原音色/强拍、流断开待重建、EXCLUSIVE 回落 SHARED、会话被重置、启动/恢复失败后可重试）；`info` 给状态迁移与周期性观测（`RunBeat-Stats`、`RunBeat-XRun`、步频跟踪边界与会话小结）；`trace` 给高频数值（每拍、`nativeSetBpm`）；`debug` 给 1 Hz 级采样行（步频汇总）与约 5 次/秒的原始加速度分块行（`cadence_raw`）。
 * tag 沿用原 logcat 标签：`RunBeat-Native`、`RunBeat-Beat`、`RunBeat-Stats`、`RunBeat-XRun`、`RunBeat-Service`、`RunBeat-Cadence`、`RunBeat-UI`、`AudioEngineBridge`、`AudioUnit`、`AudioSession`、`RemoteCommand`。
 * `AudioEngine` 不是门面 tag：只用于 `librunbeat.so` 加载失败时的 `android.util.Log` 兜底。
-* 步频链路走 `RunBeat-Cadence`：`info` 记传感器起停、首次采样率校准（`rate calibrated requested=… actual=…`）、`tracking acquired/lost`、会话小结；`warn` 记实测采样率偏离 200 Hz / 当前生效采样率 20% 以上触发的带通重算（首次 `rate rebalanced requested=…` / 运行中 `rate rebalanced calibrated=…`），超出 50–2000 Hz 记 `rate ignored out of range` 且不更新校准基准；`error` 记传感器缺失或注册失败；`debug` 记 1 Hz 汇总行（跟踪中 1 s、空闲 5 s，带 `cadence/avg/max/acc/steps/env/tracking` 与实际采样率）。会话小结在 START / RESTART / 各完全停止入口时各一条，只有步数大于 0 才写。
+* 步频链路走 `RunBeat-Cadence`：`info` 记传感器起停、首次采样率校准（`rate calibrated requested=… actual=…`）、原始采集起停（`raw capture started/stopped file=runbeat.log samples=… bytes=…`）、`tracking acquired/lost`、会话小结；`warn` 记实测采样率偏离当前生效采样率（初始 200 Hz）2% 以上触发的带通重算（运行中 `rate rebalanced calibrated=… actual=…`），超出 50–2000 Hz 记 `rate ignored out of range` 且不更新校准基准；`error` 记传感器缺失或注册失败；`debug` 记 1 Hz 汇总行（跟踪中 1 s、空闲 5 s，带 `cadence/avg/max/acc/steps/env/tracking` 与实际采样率）与原始加速度分块行 `cadence_raw`（约 2 KB/块，约 5 次/秒）。会话小结在 START / RESTART / 各完全停止入口时各一条，只有步数大于 0 才写。
 * 用户操作统一走 `RunBeat-UI`：一次操作一条 `info`（双端共用：`start/pause/resume/restart`、`bpm`、`volume`、`gain`、`accent`、`timbre`、`theme`、`language`、`lock`/`unlock`/`auto-lock`、`file log on/off`；Android 额外：`stop`、`stats`、权限结果），设置类用「值 + 名称」，失败分支走 `warn`。连续输入（BPM 长按、音量滑块）只在停手且值真的变化时记一条，不逐帧打点。
 
 #### 11.3 sink
@@ -185,7 +186,7 @@ Android 系统的碎片化和严苛的后台管理是最大挑战。
 
 iOS 级别映射：`trace/debug → OS_LOG_TYPE_DEBUG`，`info/warn → OS_LOG_TYPE_DEFAULT`（`info` 用 DEFAULT 是为了让 `log show` 事后可查），`err → ERROR`，`critical → FAULT`。
 
-文件按 4 MiB × 2 轮转，3 秒周期 flush；目录不可写时自动降级为只打系统日志。按 180 BPM 约 1.4 MiB/h 估算，单文件约 3 小时、总保留约 6 小时。
+文件 sink 使用 spdlog 原生 `rotating_file_sink_mt`，单文件上限 50 MiB，`max_files=1` 即保留 `runbeat.log` + `runbeat.1.log` 两个文件（含当前文件），总上限 100 MiB；3 秒周期 flush；目录不可写时自动降级为只打系统日志。原始采集数据以纯文本 `cadence_raw ts,x,y,z;...` 行写入同一组日志文件（见 `doc/cadenceDiagnosis.md` 任务 A），按 232 Hz 估算约 33–37 MB/h，加文本日志后总保留约 2.7 小时。
 
 文件 sink 挂在 spdlog 自带的 `dist_sink` 上：面板「日志写入文件」开关就是挂载/摘除子 sink。关闭后不再写入、也不新建文件（句柄保留到 `Shutdown`）；`Shutdown` 之后再打开开关不会重开文件，只有下一次 `Init` 才会按新目录建。打开时立即创建文件，所以「开着但还没写」会看到一个 0 字节的 `runbeat.log`。状态存 Android `SharedPreferences` 的 `log_to_file` / iOS `UserDefaults` 同名键，默认开启。
 

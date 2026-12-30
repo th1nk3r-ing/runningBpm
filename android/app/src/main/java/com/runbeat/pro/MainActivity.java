@@ -212,7 +212,7 @@ public class MainActivity extends AppCompatActivity {
         switchLogToFile.setChecked(prefsManager.getLogToFile());
         updateLogStateText(switchLogToFile.isChecked());
         setupListeners();
-        cadenceSupported = new CadenceSensor(this).isSupported();
+        cadenceSupported = new CadenceSensor(this, prefsManager).isSupported();
 
         // 权限拒绝只影响来电自动暂停，不影响节拍器
         phonePermissionLauncher = registerForActivityResult(
@@ -460,7 +460,13 @@ public class MainActivity extends AppCompatActivity {
             // 先落这条再切 sink：关闭时该行必须在摘挂前写出去
             Logx.i(TAG_UI, "file log " + (isChecked ? "on" : "off"));
             prefsManager.setLogToFile(isChecked);
-            Logx.setFileEnabled(isChecked);
+            if (isChecked) {
+                Logx.setFileEnabled(true);
+                MetronomeService.setCadenceRawCaptureEnabled(true);
+            } else {
+                MetronomeService.setCadenceRawCaptureEnabled(false);
+                Logx.setFileEnabled(false);
+            }
             updateLogStateText(isChecked);
         });
         drawerLogToFile.setOnClickListener(v -> switchLogToFile.toggle());
