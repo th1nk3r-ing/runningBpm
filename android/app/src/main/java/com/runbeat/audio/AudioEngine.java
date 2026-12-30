@@ -20,7 +20,7 @@ public class AudioEngine {
     public static final int STREAM_STAT_MAX_FRAMES = 4;
     public static final int STREAM_STAT_SAMPLE_RATE = 5;
     public static final int STREAM_STAT_BUFFER_FRAMES = 6;
-    public static final int STREAM_STAT_OPENED_NS = 7;
+    public static final int STREAM_STAT_ACTIVE_NS = 7;
 
     private static boolean libraryLoaded;
     private static boolean initialized;

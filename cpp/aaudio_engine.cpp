@@ -54,7 +54,8 @@ static std::atomic<std::uint64_t> gCallbackFrames{0};
 static std::atomic<std::uint32_t> gCallbackLastFrames{0};
 static std::atomic<std::uint32_t> gCallbackMinFrames{std::numeric_limits<std::uint32_t>::max()};
 static std::atomic<std::uint32_t> gCallbackMaxFrames{0};
-static std::atomic<std::int64_t> gStreamOpenedMonotonicNs{0};
+static std::atomic<std::int64_t> gStreamActiveNs{0};
+static std::atomic<std::int64_t> gStreamRunStartNs{0};
 static std::atomic<std::int32_t> gStreamBufferFrames{0};
 
 static std::int64_t MonotonicNowNs() {
@@ -69,8 +70,34 @@ static void ResetStreamStats() {
     gCallbackLastFrames.store(0, std::memory_order_relaxed);
     gCallbackMinFrames.store(std::numeric_limits<std::uint32_t>::max(), std::memory_order_relaxed);
     gCallbackMaxFrames.store(0, std::memory_order_relaxed);
-    gStreamOpenedMonotonicNs.store(0, std::memory_order_relaxed);
+    gStreamActiveNs.store(0, std::memory_order_relaxed);
+    gStreamRunStartNs.store(0, std::memory_order_relaxed);
     gStreamBufferFrames.store(0, std::memory_order_relaxed);
+}
+
+/** 开始计时一段流实际运行的时段。 */
+static void StartStreamRunClock() {
+    const std::int64_t now = MonotonicNowNs();
+    std::int64_t expected = 0;
+    gStreamRunStartNs.compare_exchange_strong(expected, now, std::memory_order_relaxed);
+}
+
+/** 暂停/停止流时把当前运行段累计到 gStreamActiveNs。 */
+static void StopStreamRunClock() {
+    const std::int64_t start = gStreamRunStartNs.exchange(0, std::memory_order_relaxed);
+    if (start <= 0) return;
+    const std::int64_t now = MonotonicNowNs();
+    if (now > start) gStreamActiveNs.fetch_add(now - start, std::memory_order_relaxed);
+}
+
+static std::int64_t CurrentStreamActiveNs() {
+    std::int64_t total = gStreamActiveNs.load(std::memory_order_relaxed);
+    const std::int64_t start = gStreamRunStartNs.load(std::memory_order_relaxed);
+    if (start > 0) {
+        const std::int64_t now = MonotonicNowNs();
+        if (now > start) total += now - start;
+    }
+    return total;
 }
 
 // WAV 失败时的 fallback；sampleRate 必须与流一致，否则音高/时长失真
@@ -332,7 +359,6 @@ static bool OpenStream() {
 
     ResetStreamStats();
     gStreamBufferFrames.store(bufferFrames, std::memory_order_relaxed);
-    gStreamOpenedMonotonicNs.store(MonotonicNowNs(), std::memory_order_relaxed);
 
     beat::log::Get(kLogTag)->info("stream opened: {} Hz, {} ch, {} mode, burst={}, buffer={}",
                                   gStreamSampleRate, gStreamChannels,
@@ -373,6 +399,7 @@ static bool EnsureStreamStarted() {
         beat::log::Get(kLogTag)->error("EnsureStreamStarted: requestStart failed: {}", r);
         return false;
     }
+    StartStreamRunClock();
     return true;
 }
 
@@ -385,7 +412,11 @@ static void RequestStreamPause() {
         return;
     }
     const aaudio_result_t r = AAudioStream_requestPause(gStream);
-    if (r != AAUDIO_OK) beat::log::Get(kLogTag)->error("requestPause failed: {}", r);
+    if (r != AAUDIO_OK) {
+        beat::log::Get(kLogTag)->error("requestPause failed: {}", r);
+    } else {
+        StopStreamRunClock();
+    }
 }
 
 static void RequestStreamStop() {
@@ -398,7 +429,11 @@ static void RequestStreamStop() {
         return;
     }
     const aaudio_result_t r = AAudioStream_requestStop(gStream);
-    if (r != AAUDIO_OK) beat::log::Get(kLogTag)->error("requestStop failed: {}", r);
+    if (r != AAUDIO_OK) {
+        beat::log::Get(kLogTag)->error("requestStop failed: {}", r);
+    } else {
+        StopStreamRunClock();
+    }
 }
 
 // 必须在非音频线程调用
@@ -527,7 +562,7 @@ Java_com_runbeat_audio_AudioEngine_nativeGetXRunCountRaw(JNIEnv* /*env*/, jclass
     return static_cast<jint>(AAudioStream_getXRunCount(gStream));
 }
 
-/** 流统计：callbacks, totalFrames, lastFrames, minFrames, maxFrames, sampleRate, bufferFrames, openedMonotonicNs。 */
+/** 流统计：callbacks, totalFrames, lastFrames, minFrames, maxFrames, sampleRate, bufferFrames, activeRunningNs。 */
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_runbeat_audio_AudioEngine_nativeGetStreamStatsRaw(JNIEnv* env, jclass /*clazz*/) {
     constexpr jsize kFields = 8;
@@ -543,7 +578,7 @@ Java_com_runbeat_audio_AudioEngine_nativeGetStreamStatsRaw(JNIEnv* env, jclass /
             static_cast<jlong>(gCallbackMaxFrames.load(std::memory_order_relaxed)),
             static_cast<jlong>(gStreamSampleRate),
             static_cast<jlong>(gStreamBufferFrames.load(std::memory_order_relaxed)),
-            static_cast<jlong>(gStreamOpenedMonotonicNs.load(std::memory_order_relaxed)),
+            static_cast<jlong>(CurrentStreamActiveNs()),
     };
     jlongArray out = env->NewLongArray(kFields);
     if (out != nullptr) {

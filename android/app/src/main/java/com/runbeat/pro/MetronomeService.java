@@ -117,6 +117,36 @@ public class MetronomeService extends Service {
                 .apply();
     }
 
+    /** 运行中周期落账，进程被杀时最多丢失一个周期时长。 */
+    private static void checkpointElapsedClock(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
+        long accumulated = Math.max(0L, prefs.getLong(KEY_ELAPSED_ACCUMULATED_MS, 0L));
+        long segmentStart = prefs.getLong(KEY_ELAPSED_SEGMENT_START, -1L);
+        if (segmentStart < 0) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now >= segmentStart) {
+            accumulated += now - segmentStart;
+            segmentStart = now;
+        } else {
+            segmentStart = -1L;
+        }
+        prefs.edit()
+                .putLong(KEY_ELAPSED_ACCUMULATED_MS, accumulated)
+                .putLong(KEY_ELAPSED_SEGMENT_START, segmentStart)
+                .apply();
+    }
+
+    /** 新进程恢复播放时丢弃未落账的旧运行段，保留已 checkpoint 的累计时长。 */
+    private static void resumeElapsedClockOnServiceCreate(Context context, boolean paused) {
+        SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
+        long accumulated = Math.max(0L, prefs.getLong(KEY_ELAPSED_ACCUMULATED_MS, 0L));
+        long segmentStart = paused ? -1L : SystemClock.elapsedRealtime();
+        prefs.edit()
+                .putLong(KEY_ELAPSED_ACCUMULATED_MS, accumulated)
+                .putLong(KEY_ELAPSED_SEGMENT_START, segmentStart)
+                .apply();
+    }
+
     public static void stopExplicitly(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(RUNTIME_PREFS, Context.MODE_PRIVATE);
         MetronomeService s = instance;
@@ -195,6 +225,7 @@ public class MetronomeService extends Service {
             // 重建前刷新混音偏好，避免其它 App 已开始播放却仍重开 EXCLUSIVE
             AudioEngineRestorer.applyAudioSharingPreference(MetronomeService.this);
             Logx.i("RunBeat-XRun", buildXRunLog(AudioEngine.nativeGetXRunCount()));
+            checkpointElapsedClock(MetronomeService.this);
             AudioEngine.nativeRebuildStreamIfNeeded();
             streamHealthHandler.postDelayed(this, 1000);
         }
@@ -203,16 +234,15 @@ public class MetronomeService extends Service {
     private static String buildXRunLog(int xruns) {
         String line = "xruns=" + xruns;
         long[] stats = AudioEngine.nativeGetStreamStats();
-        if (stats == null || stats.length <= AudioEngine.STREAM_STAT_OPENED_NS) return line;
+        if (stats == null || stats.length <= AudioEngine.STREAM_STAT_ACTIVE_NS) return line;
         long callbacks = stats[AudioEngine.STREAM_STAT_CALLBACKS];
         long totalFrames = stats[AudioEngine.STREAM_STAT_TOTAL_FRAMES];
-        long openedNs = stats[AudioEngine.STREAM_STAT_OPENED_NS];
+        long activeNs = stats[AudioEngine.STREAM_STAT_ACTIVE_NS];
         long sampleRate = stats[AudioEngine.STREAM_STAT_SAMPLE_RATE];
-        long nowNs = System.nanoTime();
-        double elapsedSec = openedNs > 0 && nowNs > openedNs ? (nowNs - openedNs) / 1e9 : 0.0;
-        double callbacksPerSec = elapsedSec > 0.0 ? callbacks / elapsedSec : 0.0;
-        double framesPerSec = elapsedSec > 0.0 ? totalFrames / elapsedSec : 0.0;
-        double expectedFrames = elapsedSec * sampleRate;
+        double activeSec = activeNs / 1e9;
+        double callbacksPerSec = activeSec > 0.0 ? callbacks / activeSec : 0.0;
+        double framesPerSec = activeSec > 0.0 ? totalFrames / activeSec : 0.0;
+        double expectedFrames = activeSec * sampleRate;
         double frameDelta = totalFrames - expectedFrames;
         return String.format(Locale.US,
                 "%s callbacks=%d callbacksPerSec=%.1f framesPerSec=%.1f bufferFrames=%d "
@@ -234,7 +264,7 @@ public class MetronomeService extends Service {
         currentBpm = getPersistedBpm(this);
         currentPaused = currentRunning && runtimePrefs.getBoolean(KEY_PAUSED, false);
         pausedByCall = currentRunning && runtimePrefs.getBoolean(KEY_PAUSED_BY_CALL, false);
-        if (currentRunning) syncElapsedClock(this, currentRunning, currentPaused);
+        if (currentRunning) resumeElapsedClockOnServiceCreate(this, currentPaused);
         preferences = new PreferencesManager(this);
         cadenceSensor = new CadenceSensor(this);
         Logx.init(this, preferences.getLogToFile());

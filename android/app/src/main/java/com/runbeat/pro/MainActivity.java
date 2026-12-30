@@ -251,7 +251,6 @@ public class MainActivity extends AppCompatActivity {
             isRunning = true;
             isPaused = MetronomeService.wasPersistedPaused(this);
         }
-        MetronomeService.syncElapsedClock(this, isRunning, isPaused);
         refreshElapsedSeconds();
 
         tickVolumePercent = savedVolume;
@@ -295,7 +294,6 @@ public class MainActivity extends AppCompatActivity {
         }
         if (isRunning) {
             if (!isPaused) {
-                startElapsedClock();
                 timerHandler.removeCallbacks(timerRunnable);
                 timerHandler.postDelayed(timerRunnable, 1000);
             }
